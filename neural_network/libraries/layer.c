@@ -13,7 +13,6 @@
 
 
 
-//two helper funcitons need to be here because in computer_vision is caused a circular dependancy
 
 void img2col(const Tensor* input,int batch_idx, int channels, int height, int width, int kernel_size, int stride, int padding, Tensor* output){
 
@@ -139,7 +138,7 @@ void col2img(const Tensor* input,int batch_idx, int channels, int height, int wi
 
 
 
-Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation) {
+Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation, int verbose) {
     Layer* layer = (Layer*)calloc(1, sizeof(Layer));
     if (!layer) return NULL;
 
@@ -149,6 +148,8 @@ Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation
 
     int w_shape[2] = {input_dim, output_dim};
     int b_shape[1] = {output_dim};
+
+    if(verbose) printf("\t[layer make dense] w_shape:(%d, %d) | b_shape: %d\n", input_dim, output_dim, output_dim);
     
     layer->weights = Tensor_make(2, w_shape);
     layer->d_weights = Tensor_make(2, w_shape);
@@ -167,7 +168,7 @@ Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation
 
 
 
-Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, int in_width, int kernel_size, int stride, int padding, ActivationType activation) {
+Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, int in_width, int kernel_size, int stride, int padding, ActivationType activation, int verbose) {
     Layer* layer = (Layer*)calloc(1, sizeof(Layer));
     if (!layer) return NULL;
 
@@ -180,12 +181,16 @@ Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, 
     layer->activation = activation;
 
     int out_height = ((in_height - kernel_size + (2 * padding)) / stride) + 1;
+    if(verbose) printf("\t[layer make convolution]: out height: %d\n", out_height);
     int out_width  = ((in_width - kernel_size + (2 * padding)) / stride) + 1;
+    if(verbose) printf("\t[layer make convolution]: out width: %d\n", out_width);
 
     int flat_kernel_features = in_channels * kernel_size * kernel_size;
+    if(verbose) printf("\t[layer make convolution] flat kernal features: %d\n", flat_kernel_features);
     int w_shape[2] = {out_channels, flat_kernel_features};
     int b_shape[1] = {out_channels};
 
+    if(verbose) printf("\t[layer make convolution] w_shape:(%d, %d) | b_shape: %d\n",out_channels, flat_kernel_features, out_channels);
  
     layer->weights = Tensor_make(2, w_shape);
     layer->d_weights = Tensor_make(2, w_shape);
@@ -214,7 +219,7 @@ Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, 
 
 
 
-Layer* Layer_make_pooling(int in_channels, int in_height, int in_width, int pool_size, int stride) {
+Layer* Layer_make_pooling(int in_channels, int in_height, int in_width, int pool_size, int stride, int verbose) {
     Layer* layer = (Layer*)calloc(1, sizeof(Layer));
     if (!layer) return NULL;
 
@@ -227,9 +232,26 @@ Layer* Layer_make_pooling(int in_channels, int in_height, int in_width, int pool
     int out_height = ((in_height - pool_size) / stride) + 1;
     int out_width  = ((in_width - pool_size) / stride) + 1;
 
+    if(verbose) printf("\t[layer make pooling] out height: %d | out_width: %d\n", out_height, out_width);
+
     // Shape: [1, In_Channels, Out_Height, Out_Width] 
     int pool_cache_shape[4] = {1, in_channels, out_height, out_width};
     layer->pooling_indices = Tensor_make(4, pool_cache_shape); 
+
+    return layer;
+}
+
+Layer* Layer_make_upsample(int in_channels, int in_height, int in_width, int scale_factor){
+    Layer* layer = (Layer*)calloc(1, sizeof(Layer));
+    if(!layer) return NULL;
+    
+    layer->input_dim = in_channels;
+    layer->scale_factor = scale_factor;
+
+    layer->activation = ACTIVATION_NONE;
+
+    layer->weights = NULL;
+    layer->biases = NULL;
 
     return layer;
 }
@@ -258,14 +280,13 @@ void Layer_free(Layer* self){
         Tensor_free(self->pooling_indices);
     }
 
-
     free(self);
 }
 
 
 
 
-void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs){
+void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs, int verbose){
 
     int batch_size = inputs->shape[0];
 
@@ -282,12 +303,15 @@ void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs){
         layer->inputs_cache = Tensor_make(2, x_dims);
     }
 
+    if(verbose) printf("\t[tensor copy in denselayer forward inputs to layer->inputs_cache] layer_elements: %d | inputs_cache elements: %d\n", inputs->total_elements, layer->inputs_cache->total_elements);
+
     Tensor_copy(inputs, layer->inputs_cache);
     Tensor_matmul(layer->inputs_cache, layer->weights, layer->z_cache);
     Tensor_vector_addition(layer->z_cache, layer->biases);
 
     switch(layer->activation){ 
         case ACTIVATION_NONE:
+            if(verbose) printf("\t[tensor copy in denselayer forward layer->z_cache to layer->a_cache] z_cache: %d | a_cache elements: %d\n", layer->z_cache->total_elements, layer->a_cache->total_elements);
             Tensor_copy(layer->z_cache, layer->a_cache);
             break;
         case ACTIVATION_RELU:
@@ -304,17 +328,19 @@ void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs){
             break;
     }
     
+    if(verbose) printf("\t[tensor copy in denselayer forward layer->a_cache to outputs] a_cache: %d | output elements: %d\n", layer->a_cache->total_elements, outputs->total_elements);
     Tensor_copy(layer->a_cache, outputs);
 }
 
 
 
-void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_input){
+void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_input, int verbose){
     int dz_dims[2] = {grad_output->shape[0], grad_output->shape[1]};
     Tensor* dZ = Tensor_make(2, dz_dims);
 
     switch(layer->activation){ 
         case ACTIVATION_NONE: 
+            if(verbose) printf("\t[tensor copy in denselayer backward grad_output to dZ] grad_output: %d | dZ elements: %d\n", grad_output->total_elements, dZ->total_elements);
             Tensor_copy(grad_output, dZ);
             break;
         case ACTIVATION_RELU:
@@ -328,6 +354,7 @@ void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_i
             break;
         case ACTIVATION_SOFTMAX:
             //softmax_cross_entropy_derivative(layer->z_cache, layer->a_cache, dZ);
+            if(verbose) printf("\t[tensor copy in denselayer backward grad_output to dZ] grad_output: %d | dZ elements: %d\n", grad_output->total_elements, dZ->total_elements);
             Tensor_copy(grad_output, dZ);
             break;
     }
@@ -365,7 +392,7 @@ void Layer_update(Layer* layer, float learning_rate){
 
 
 
-void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output){
+void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output, int verbose){
     
     int batch_size = input->shape[0];
     int in_channels = input->shape[1];
@@ -394,6 +421,7 @@ void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output)
         layer->inputs_cache = Tensor_make(2, cache_shape);
     }
 
+    if(verbose) printf("\t[tensor copy in convolution forward input to layer->x_cache] input: %d | x_cache elements: %d\n", input->total_elements, layer->x_cache->total_elements);
     Tensor_copy(input, layer->x_cache);
 
 
@@ -429,6 +457,7 @@ void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output)
 
     switch(layer->activation) {
         case ACTIVATION_NONE:
+            if(verbose) printf("\t[tensor copy in convolution forward z_cache to a_cache] layer->z_cache: %d | layer->a_cache elements: %d\n", layer->z_cache->total_elements, layer->a_cache->total_elements);
             Tensor_copy(layer->z_cache, layer->a_cache);
             break;
         case ACTIVATION_RELU:
@@ -444,7 +473,8 @@ void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output)
             softmax(layer->z_cache, layer->a_cache, 1);
             break;
     }
-
+    
+    if(verbose) printf("\t[tensor copy in convolution forward a_cache to output] layer->a_cache: %d | output elements: %d\n", layer->a_cache->total_elements, output->total_elements);
 
     Tensor_copy(layer->a_cache, output);
 }
@@ -452,137 +482,8 @@ void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output)
 
 
 
-/*
-void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tensor* input_gradient) {
-    int batch_size = output_gradient->shape[0];
-    int out_channels = output_gradient->shape[1];
-    int out_height = output_gradient->shape[2];
-    int out_width = output_gradient->shape[3];
-    int out_elements = out_height * out_width;
-
-    int in_channels = layer->x_cache->shape[1];
-    int in_height = layer->x_cache->shape[2];
-    int in_width = layer->x_cache->shape[3];
-    int flat_kernel_features = in_channels * layer->kernel_size * layer->kernel_size;
- 
-    int dz_dims[4] = {batch_size, out_channels, out_height, out_width};
-    Tensor* dZ = Tensor_make(4, dz_dims);
-
-    // 1. Activation Backprop
-    switch(layer->activation) {
-        case ACTIVATION_NONE:
-            Tensor_copy(output_gradient, dZ);
-            break;
-        case ACTIVATION_RELU:        
-            relu_derivative(layer->a_cache, output_gradient, dZ); 
-            break;
-        case ACTIVATION_LEAKY_RELU:  
-            leaky_relu_derivative(layer->a_cache, output_gradient, dZ); 
-            break;
-        case ACTIVATION_SIGMOID:     
-            sigmoid_derivative(layer->a_cache, output_gradient, dZ);
-            break;
-        case ACTIVATION_SOFTMAX:
-            Tensor_copy(output_gradient, dZ); 
-            break;
-    }
-
-
-    Tensor_zero(layer->d_biases);
-    Tensor_zero(layer->d_weights);
-    Tensor_zero(input_gradient);
-
-
-    int total_spatial_elements = dZ->total_elements;
-    for(int i = 0; i < total_spatial_elements; i++) {
-        int oc = (i / out_elements) % out_channels;
-        layer->d_biases->data[oc] += dZ->data[i];
-    }
-
-    // explicit 2D views for Tensor_matmul compliance
-    Tensor dZ_slice;
-    dZ_slice.ndim = 2;
-    dZ_slice.shape[0] = out_channels;
-    dZ_slice.shape[1] = out_elements;
-    dZ_slice.strides[0] = out_elements;
-    dZ_slice.strides[1] = 1;
-
-    // Force a 2D view over the inputs_cache block populated by img2col
-    Tensor inputs_cache_2d;
-    inputs_cache_2d.data = layer->inputs_cache->data;
-    inputs_cache_2d.ndim = 2;
-    inputs_cache_2d.shape[0] = flat_kernel_features;
-    inputs_cache_2d.shape[1] = out_elements;
-    inputs_cache_2d.strides[0] = out_elements;
-    inputs_cache_2d.strides[1] = 1;
-
-    //make temporary 2D tensor for batch weight-gradient collection
-    int dW_shape[2] = {out_channels, flat_kernel_features};
-    Tensor* dW_batch = Tensor_make(2, dW_shape);
-
-    // Force a 2D view over global layer weights
-    Tensor weights_2d;
-    weights_2d.data = layer->weights->data;
-    weights_2d.ndim = 2;
-    weights_2d.shape[0] = layer->weights->shape[0]; // out_channels
-    weights_2d.shape[1] = layer->weights->shape[1]; // flat_kernel_features
-    weights_2d.strides[0] = layer->weights->strides[0];
-    weights_2d.strides[1] = layer->weights->strides[1];
-
-    // Setup grad_col strictly as a 2D target matrix
-    
-    int grad_col_shape[2] = {flat_kernel_features, out_elements};
-    Tensor* grad_col_tensor = Tensor_make(2, grad_col_shape);
-
-    Tensor grad_col;
-    grad_col.ndim = 2;
-    grad_col.shape[0] = flat_kernel_features;
-    grad_col.shape[1] = out_elements;
-    grad_col.strides[0] = out_elements;
-    grad_col.strides[1] = 1;
-    grad_col.data = grad_col_tensor->data;//(float*)malloc(grad_col.shape[0] * out_elements * sizeof(float));
-
-
-    for (int b = 0; b < batch_size; b++) {
- 
-        img2col(layer->x_cache, b, in_channels, in_height, in_width, layer->kernel_size, layer->stride, layer->padding, layer->inputs_cache);
-
-        // Update active slice base offset pointer
-        int batch_offset = b * out_channels * out_elements;
-        dZ_slice.data = &dZ->data[batch_offset];
-
-
-        Tensor_lazy_transpose(&inputs_cache_2d, 0, 1);
-        
-        Tensor_matmul(&dZ_slice, &inputs_cache_2d, dW_batch); 
-        
-        Tensor_lazy_transpose(&inputs_cache_2d, 0, 1);
-
-    
-        for(int i = 0; i < layer->d_weights->total_elements; i++) {
-            layer->d_weights->data[i] += dW_batch->data[i];
-        }
-
-        Tensor_lazy_transpose(&weights_2d, 0, 1);
-        
-        Tensor_matmul(&weights_2d, &dZ_slice, &grad_col);
-        
-        Tensor_lazy_transpose(&weights_2d, 0, 1); 
-
-
-        col2img(&grad_col, b, in_channels, in_height, in_width, layer->kernel_size, layer->stride, layer->padding, input_gradient);
-    }
-
-  
-    //free(grad_col.data);
-    Tensor_free(grad_col_tensor);
-    Tensor_free(dW_batch);
-    Tensor_free(dZ);
-}
-*/
-
-void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tensor* input_gradient) {
-    printf("\n  [CONV BACKWARD] === Entering Convolution Layer Backward ===\n");
+void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tensor* input_gradient, int verbose) {
+    if(verbose) printf("\n  [CONV BACKWARD] === Entering Convolution Layer Backward ===\n");
 
     int batch_size = output_gradient->shape[0];
     int out_channels = output_gradient->shape[1];
@@ -595,19 +496,20 @@ void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tens
     int in_width = layer->x_cache->shape[3];
     int flat_kernel_features = in_channels * layer->kernel_size * layer->kernel_size;
 
-    printf("  [CONV BACKWARD] Shapes: Batch=%d, InChannels=%d, OutChannels=%d\n", batch_size, in_channels, out_channels);
-    printf("  [CONV BACKWARD] InSpatial=%dx%d | OutSpatial=%dx%d (out_elements=%d)\n", in_height, in_width, out_height, out_width, out_elements);
-    printf("  [CONV BACKWARD] flat_kernel_features calculated: %d\n", flat_kernel_features);
+    if(verbose) printf("  [CONV BACKWARD] Shapes: Batch=%d, InChannels=%d, OutChannels=%d\n", batch_size, in_channels, out_channels);
+    if(verbose) printf("  [CONV BACKWARD] InSpatial=%dx%d | OutSpatial=%dx%d (out_elements=%d)\n", in_height, in_width, out_height, out_width, out_elements);
+    if(verbose) printf("  [CONV BACKWARD] flat_kernel_features calculated: %d\n", flat_kernel_features);
 
     int dz_dims[4] = {batch_size, out_channels, out_height, out_width};
-    printf("  [CONV BACKWARD] Allocating dZ tensor...\n");
+    if(verbose) printf("  [CONV BACKWARD] Allocating dZ tensor...\n");
     Tensor* dZ = Tensor_make(4, dz_dims);
-    printf("  [CONV BACKWARD] dZ Allocated successfully. Total elements: %d\n", dZ->total_elements);
+    if(verbose) printf("  [CONV BACKWARD] dZ Allocated successfully. Total elements: %d\n", dZ->total_elements);
 
     // 1. Activation Backprop
-    printf("  [CONV BACKWARD] Executing activation derivative (Type: %d)...\n", layer->activation);
+    if(verbose) printf("  [CONV BACKWARD] Executing activation derivative (Type: %d)...\n", layer->activation);
     switch(layer->activation) {
         case ACTIVATION_NONE:
+            if(verbose) printf("\t[tensor copy in convolution backward grad_output to dZ] grad_output: %d | dZ elements: %d\n", output_gradient->total_elements, dZ->total_elements);
             Tensor_copy(output_gradient, dZ);
             break;
         case ACTIVATION_RELU:
@@ -620,12 +522,13 @@ void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tens
             sigmoid_derivative(layer->a_cache, output_gradient, dZ);
             break;
         case ACTIVATION_SOFTMAX:
+            if(verbose) printf("\t[tensor copy in convolution backward grad_output to dZ] grad_output: %d | dZ elements: %d\n", output_gradient->total_elements, dZ->total_elements);
             Tensor_copy(output_gradient, dZ);
             break;
     }
-    printf("  [CONV BACKWARD] Activation derivative applied cleanly.\n");
+    if(verbose) printf("  [CONV BACKWARD] Activation derivative applied cleanly.\n");
 
-    printf("  [CONV BACKWARD] Zeroing gradient tracking arrays...\n");
+    if(verbose) printf("  [CONV BACKWARD] Zeroing gradient tracking arrays...\n");
     Tensor_zero(layer->d_biases);
     Tensor_zero(layer->d_weights);
     Tensor_zero(input_gradient);
@@ -678,14 +581,14 @@ void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tens
     grad_col.strides[1] = 1;
     grad_col.data = grad_col_tensor->data;
 
-    printf("  [CONV BACKWARD] Entering batch loop execution (Total runs: %d)...\n", batch_size);
+    if(verbose) printf("  [CONV BACKWARD] Entering batch loop execution (Total runs: %d)...\n", batch_size);
 
     // Add this check right before the batch loop in ConvolutionLayer_backward:
     int expected_input_elements = batch_size * in_channels * in_height * in_width;
     if (input_gradient->total_elements < expected_input_elements) {
-        printf("\n[CRITICAL SHAPE MISMATCH] input_gradient has %d elements, but col2img expects %d!\n",
+        if(verbose) printf("\n[CRITICAL SHAPE MISMATCH] input_gradient has %d elements, but col2img expects %d!\n",
                input_gradient->total_elements, expected_input_elements);
-        printf("Check Layer 3 output dimension compilation calculations.\n");
+        if(verbose) printf("Check Layer 3 output dimension compilation calculations.\n");
         exit(1);
     }
 
@@ -715,14 +618,14 @@ void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tens
         //printf("    [BATCH LOOP %d] Running col2img into input_gradient output...\n", b);
         col2img(&grad_col, b, in_channels, in_height, in_width, layer->kernel_size, layer->stride, layer->padding, input_gradient);
     }
-    printf("  [CONV BACKWARD] Batch loop finished completely.\n");
+    if(verbose) printf("  [CONV BACKWARD] Batch loop finished completely.\n");
 
     //printf("  [CONV BACKWARD] Cleaning up tracking structures...\n");
     Tensor_free(grad_col_tensor);
     Tensor_free(dW_batch);
     Tensor_free(dZ);
 
-    printf("  [CONV BACKWARD] === Exiting Convolution Layer Backward Cleanly ===\n");
+    if(verbose) printf("  [CONV BACKWARD] === Exiting Convolution Layer Backward Cleanly ===\n");
 }
 
 

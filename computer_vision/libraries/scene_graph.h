@@ -46,7 +46,7 @@ void TrackedObject_free(TrackedObject* obj);
 void SceneGraph_free(SceneGraph* graph);
 
 //creates objects from the graph based on where everything is
-TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_t* out_cluster_count, float dist_thresh);
+TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_t* out_cluster_count, float dist_thresh, Transform3D camera_pose);
 
 
 float SceneGraph_calculate_iou_3d(BoundingBox3D boxA, BoundingBox3D boxB);

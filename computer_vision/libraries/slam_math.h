@@ -16,6 +16,8 @@ typedef struct {
     float fy; // Focal length along the vertical axis
     float cx; // Optical center x-coordinate (principal point)
     float cy; // Optical center y-coordinate (principal point)
+    int height;
+    int width;
 } CameraIntrinsics;
 
 // 4x4 Transformation Matrix (Coordinates for Camera Pose Tracking)

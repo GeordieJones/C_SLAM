@@ -3,6 +3,7 @@
 
 //need the -I flag on compile
 #include "../../neural_network/libraries/tensor.h"
+#include "slam_math.h"
 
 typedef enum{
 

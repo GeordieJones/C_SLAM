@@ -9,17 +9,24 @@
 #include <float.h>
 
 
+// * checks if both tensors exist and that the shapes at [0] are equal then if the dataset was properly allocated if amy of these fail NULL is returned
+// * initializes x and y with num samples and row indexes and returns a pointer to the dataset
+
 Dataset* Dataset_make(Tensor* x, Tensor* y){
 
-    if(x == NULL || y == NULL) return NULL;
+    if(x == NULL || y == NULL){
+        fprintf(stderr, "Error: tensor x or y are null\n");
+        return NULL;
+    }
 
     if(x->shape[0] != y->shape[0]){
-        fprintf(stderr, "Error: features and label rows are not the same");
+        fprintf(stderr, "Error: features and label rows are not the same\n");
         return NULL;
     }
 
     Dataset* self = malloc(sizeof(Dataset));
     if(self ==NULL){
+        printf("Error: failed to create Dataset\n");
         return NULL;
     }
     self->x = x;
@@ -289,101 +296,7 @@ Dataset* Dataset_read_mnist(const char* image_filename, const char* label_filena
 
 
 
-/*
-int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Dataset* dest) {
-    
-    if (!dest || !dest->x || !dest->y) {
-        fprintf(stderr, "ERROR: Destination dataset or internal tensors are null.\n");
-        return 0; 
-    }
-
-    FILE* file = fopen(filename, "rb");
-    if (!file) {
-        fprintf(stderr, "ERROR: Could not open dataset file %s\n", filename);
-        return 0;
-    }
-
-    uint32_t magic, num_samples, channels, height, width;
-    size_t header_size = 5 * sizeof(uint32_t); // 20 bytes
-    
-    if (fread(&magic, sizeof(uint32_t), 1, file) != 1 ||
-        fread(&num_samples, sizeof(uint32_t), 1, file) != 1 ||
-        fread(&channels, sizeof(uint32_t), 1, file) != 1 ||
-        fread(&height, sizeof(uint32_t), 1, file) != 1 ||
-        fread(&width, sizeof(uint32_t), 1, file) != 1) {
-        fprintf(stderr, "ERROR: Failed to read binary data headers.\n");
-        fclose(file);
-        return 0;
-    }
-
-    magic = flip_endian(magic);
-    num_samples = flip_endian(num_samples);
-    channels = flip_endian(channels);
-    height = flip_endian(height);
-    width = flip_endian(width);
-
-    if (magic != 2060) {
-        fprintf(stderr, "ERROR: Invalid dataset magic signature mismatch.\n");
-        fclose(file);
-        return 0;
-    }
-
-    int start_sample = batch_idx * batch_size;
-    if (start_sample >= (int)num_samples) {
-        fprintf(stderr, "ERROR: Requested batch_idx %d out of bounds.\n", batch_idx);
-        fclose(file);
-        return 0;
-    }
-    
-    int current_batch_size = batch_size;
-    if (start_sample + current_batch_size > (int)num_samples) {
-        current_batch_size = (int)num_samples - start_sample; // Truncate last batch
-    }
-
-    int total_features_per_sample = channels * height * width;
-    int total_labels_per_sample = dest->y->shape[1];
-
-    size_t element_size = sizeof(float);
-    size_t sample_bytes = total_features_per_sample * element_size;
-    size_t label_bytes  = total_labels_per_sample * element_size;
-
-    long offset_x = (long)(header_size + ((size_t)start_sample * sample_bytes));
-    if (fseek(file, offset_x, SEEK_SET) != 0) {
-        fprintf(stderr, "ERROR: Failed to seek to Feature batch position.\n");
-        goto cleanup_error;
-    }
-    size_t x_elements_read = fread(dest->x->data, element_size, current_batch_size * total_features_per_sample, file);
-
-    size_t total_features_block_bytes = (size_t)num_samples * sample_bytes;
-    long offset_y = (long)(header_size + total_features_block_bytes + ((size_t)start_sample * label_bytes));
-    if (fseek(file, offset_y, SEEK_SET) != 0) {
-        fprintf(stderr, "ERROR: Failed to seek to Label batch position.\n");
-        goto cleanup_error;
-    }
-    size_t y_elements_read = fread(dest->y->data, element_size, current_batch_size * total_labels_per_sample, file);
-
-    if (x_elements_read != (size_t)(current_batch_size * total_features_per_sample) || 
-        y_elements_read != (size_t)(current_batch_size * total_labels_per_sample)) {
-        fprintf(stderr, "ERROR: Structural streaming truncation or broken batch records encountered.\n");
-        goto cleanup_error;
-    }
-
-    fclose(file);
-
-    dest->x->shape[0] = current_batch_size;
-    dest->y->shape[0] = current_batch_size;
-
-    return current_batch_size;
-
-    cleanup_error:
-        fclose(file);
-        return 0;
-}*/
-
-
-
-int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Dataset* dest) {
-    //printf("  [DATA DEBUG] Entering Dataset_read_batch for batch_idx: %d\n", batch_idx);
+int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Dataset* dest, int verbose) {
     
     if (!dest || !dest->x || !dest->y) {
         fprintf(stderr, "  [DATA ERROR] Destination dataset or internal tensors are null.\n");
@@ -415,7 +328,7 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
     height = flip_endian(height);
     width = flip_endian(width);
 
-    printf("  [DATA DEBUG] Parsed Headers inside loader -> Samples: %u, Channels: %u, HxW: %ux%u\n", 
+    if(verbose) printf("  [DATA DEBUG] Parsed Headers inside loader -> Samples: %u, Channels: %u, HxW: %ux%u\n", 
            num_samples, channels, height, width);
 
     if (magic != 2060) {
@@ -425,7 +338,7 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
     }
 
     int start_sample = batch_idx * batch_size;
-    printf("  [DATA DEBUG] start_sample: %d | total num_samples: %u\n", start_sample, num_samples);
+    if(verbose) printf("  [DATA DEBUG] start_sample: %d | total num_samples: %u\n", start_sample, num_samples);
     if (start_sample >= (int)num_samples) {
         fprintf(stderr, "  [DATA ERROR] Requested batch_idx %d out of bounds.\n", batch_idx);
         fclose(file);
@@ -435,17 +348,24 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
     int current_batch_size = batch_size;
     if (start_sample + current_batch_size > (int)num_samples) {
         current_batch_size = (int)num_samples - start_sample; 
-        printf("  [DATA DEBUG] Truncating trailing edge batch size down to: %d\n", current_batch_size);
+        if(verbose) printf("  [DATA DEBUG] Truncating trailing edge batch size down to: %d\n", current_batch_size);
     }
 
     int total_features_per_sample = channels * height * width;
-    int total_labels_per_sample = dest->y->shape[1]; 
 
+    //----------------------------------------------------------------------------------------------------------------------
+    //int total_labels_per_sample = dest->y->shape[1]; 
+
+    int total_labels_per_sample = 1;
+    for (int d = 1; d < dest->y->ndim; d++) {
+        total_labels_per_sample *= dest->y->shape[d];
+    }
+    //----------------------------------------------------------------------------------------------------------------------
     size_t element_size = sizeof(float);
     size_t sample_bytes = total_features_per_sample * element_size;
     size_t label_bytes  = total_labels_per_sample * element_size;
 
-    printf("  [DATA DEBUG] Features/sample: %d (%zu bytes) | Labels/sample: %d (%zu bytes)\n", 
+    if(verbose) printf("  [DATA DEBUG] Features/sample: %d (%zu bytes) | Labels/sample: %d (%zu bytes)\n", 
            total_features_per_sample, sample_bytes, total_labels_per_sample, label_bytes);
 
     // 1. Feature reading diagnostics
@@ -458,16 +378,16 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
     }
     
     size_t x_elements_to_read = (size_t)current_batch_size * total_features_per_sample;
-    printf("  [DATA DEBUG] Reading features. Destination buffer pointer: %p, Elements to read: %zu\n", 
+    if(verbose) printf("  [DATA DEBUG] Reading features. Destination buffer pointer: %p, Elements to read: %zu\n", 
            (void*)dest->x->data, x_elements_to_read);
     
     size_t x_elements_read = fread(dest->x->data, element_size, x_elements_to_read, file);
-    printf("  [DATA DEBUG] Features read successfully: %zu elements\n", x_elements_read);
+    if(verbose) printf("  [DATA DEBUG] Features read successfully: %zu elements\n", x_elements_read);
 
     // 2. Label reading diagnostics
     size_t total_features_block_bytes = (size_t)num_samples * sample_bytes;
     long offset_y = (long)(header_size + total_features_block_bytes + ((size_t)start_sample * label_bytes));
-    printf("  [DATA DEBUG] Seeking to Label position. Total feature block size: %zu, Offset_Y: %ld\n", 
+    if(verbose) printf("  [DATA DEBUG] Seeking to Label position. Total feature block size: %zu, Offset_Y: %ld\n", 
            total_features_block_bytes, offset_y);
     
     if (fseek(file, offset_y, SEEK_SET) != 0) {
@@ -476,11 +396,11 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
     }
     
     size_t y_elements_to_read = (size_t)current_batch_size * total_labels_per_sample;
-    printf("  [DATA DEBUG] Reading labels. Destination buffer pointer: %p, Elements to read: %zu\n", 
+    if(verbose) printf("  [DATA DEBUG] Reading labels. Destination buffer pointer: %p, Elements to read: %zu\n", 
            (void*)dest->y->data, y_elements_to_read);
     
     size_t y_elements_read = fread(dest->y->data, element_size, y_elements_to_read, file);
-    printf("  [DATA DEBUG] Labels read successfully: %zu elements\n", y_elements_read);
+    if(verbose) printf("  [DATA DEBUG] Labels read successfully: %zu elements\n", y_elements_read);
 
     if (x_elements_read != x_elements_to_read || y_elements_read != y_elements_to_read) {
         fprintf(stderr, "  [DATA ERROR] Structural streaming truncation or broken batch records encountered.\n");
@@ -521,21 +441,28 @@ void Dataset_read_video(Tensor* dest, unsigned char* raw_frame_bytes, int src_wi
 
 
 void img_bgr_to_greyscale(unsigned char* rgb_data, Tensor* dest, int width, int height){
-    for(int r = 0; r < height; r++){
-        for(int c = 0; c < width; c++){
-            
-            int byte_idx = (r * width + c) * 3;
+    
+    int dest_h = dest->shape[2];
+    int dest_w = dest->shape[3];
 
-            float blue = (float)rgb_data[byte_idx];
+    for(int r = 0; r < dest_h; r++){
+        for(int c = 0; c < dest_w; c++){
+        
+            int src_c = (c * width) / dest_w;
+            int src_r = (r * height) / dest_h;
+
+            int byte_idx = (src_r * width + src_c) * 3;
+
+            float blue  = (float)rgb_data[byte_idx];
             float green = (float)rgb_data[byte_idx + 1];
-            float red = (float)rgb_data[byte_idx + 2];
+            float red   = (float)rgb_data[byte_idx + 2];
 
-            float grey_val = (0.299f * red) + (0.589 * green) + (0.114 * blue);
+            float grey_val = (0.299f * red) + (0.587f * green) + (0.114f * blue);
+            float normed = grey_val / 255.0f;
 
-            float normed = grey_val / 255.0;
-
-            int Tensor_idx = r * dest->shape[1] + c;
+            int Tensor_idx = r * dest_w + c;
             dest->data[Tensor_idx] = normed;
+            
         }
     }
 }
@@ -544,23 +471,32 @@ void img_bgr_to_greyscale(unsigned char* rgb_data, Tensor* dest, int width, int 
 
 
 void img_rgb_to_greyscale(unsigned char* rgb_data, Tensor* dest, int width, int height){
-    for(int r = 0; r < height; r++){
-        for(int c = 0; c < width; c++){
-            
-            int byte_idx = (r * width + c) * 3;
+    
+    int dest_h = dest->shape[2];
+    int dest_w = dest->shape[3];
 
-            float red = (float)rgb_data[byte_idx];
+    for(int r = 0; r < dest_h; r++){
+        for(int c = 0; c < dest_w; c++){
+        
+            int src_c = (c * width) / dest_w;
+            int src_r = (r * height) / dest_h;
+
+            int byte_idx = (src_r * width + src_c) * 3;
+
+            float red  = (float)rgb_data[byte_idx];
             float green = (float)rgb_data[byte_idx + 1];
-            float blue = (float)rgb_data[byte_idx + 2];
+            float blue   = (float)rgb_data[byte_idx + 2];
 
-            float grey_val = (0.299f * red) + (0.589 * green) + (0.114 * blue);
+            float grey_val = (0.299f * red) + (0.587f * green) + (0.114f * blue);
+            float normed = grey_val / 255.0f;
 
-            float normed = grey_val / 255.0;
-
-            int Tensor_idx = r * dest->shape[1] + c;
+            int Tensor_idx = r * dest_w + c;
             dest->data[Tensor_idx] = normed;
+            
         }
     }
+
+
 }
 
 

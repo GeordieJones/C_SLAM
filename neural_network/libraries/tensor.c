@@ -134,8 +134,14 @@ void Tensor_sum_axis(const Tensor* src, Tensor* dest, int axis){
 
 
 void Tensor_copy(const Tensor* src, Tensor* dest){
+    /*
     if(src->ndim != dest->ndim || src->total_elements > dest->total_elements){
         printf("ERROR: src_ndim(%d), dest_ndim(%d), src_total(%d), dest_total(%d)", src->ndim, dest->ndim, src->total_elements, dest->total_elements);
+        return;
+    }*/
+
+    if (src->total_elements != dest->total_elements) {
+        printf("[tensor copy]CRITICAL ERROR: Tensor volume mismatch! (src->total_elements vs dest_total_elements) (%d vs %d)\n", src->total_elements, dest->total_elements);
         return;
     }
      

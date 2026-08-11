@@ -6,7 +6,7 @@
 #include "../../neural_network/libraries/tensor.h"
 
 
-Transform3D make_transform_identitiy(void){
+Transform3D make_transform_identity(void){
     Transform3D T = {0};
     T.m[0][0] = 1.0f; T.m[1][1] = 1.0f;T.m[2][2] = 1.0f;T.m[3][3] = 1.0f;
 
@@ -28,10 +28,34 @@ Point3D out;
 Point3D* project_depth_to_3d(const Tensor* depth_map, const CameraIntrinsics* K, int* valid_points_out_count){
 
 
-    if(!depth_map || !K || !valid_points_out_count) return NULL;
+    if(!depth_map || !K || !valid_points_out_count){
+        if(valid_points_out_count) *valid_points_out_count = 0;
+        return NULL;
+    }
 
-    int height = depth_map->shape[2];
-    int width = depth_map->shape[3];
+    int height = 0;
+    int width = 0;
+
+    if (depth_map->ndim == 4) {
+        height = depth_map->shape[2];
+        width = depth_map->shape[3];
+    } else if (depth_map->ndim == 3) {
+        height = depth_map->shape[1];
+        width = depth_map->shape[2];
+    } else {
+        fprintf(stderr, "[ERROR] project_depth_to_3d: Unsupported tensor dimension ndim=%d\n", depth_map->ndim);
+        *valid_points_out_count = 0;
+        return NULL;
+    }
+
+    // Sanity check dimensions to prevent malicious malloc overflows
+    if (height <= 0 || width <= 0 || height > 10000 || width > 10000) {
+        fprintf(stderr, "[WARNING] project_depth_to_3d: Invalid image geometry detected (%dx%d).\n", width, height);
+        *valid_points_out_count = 0;
+        return NULL;
+    }
+
+
     int total_pixels = height * width;
 
     Point3D* points = (Point3D*)malloc(total_pixels * sizeof(Point3D));
@@ -43,15 +67,27 @@ Point3D* project_depth_to_3d(const Tensor* depth_map, const CameraIntrinsics* K,
 
     int valid_points = 0;
 
+    const float MAX_DEPTH_METERS = 5.0f;
+
     for(int v = 0; v < height; v++){
         for(int u = 0; u < width; u++){
             
-            int pixel_idx = v * width + u;
+            //int pixel_idx = v * width + u;
+            //
+            int pixel_idx = (0 * depth_map->strides[0]) + 
+                            (0 * depth_map->strides[1]) + 
+                            (v * depth_map->strides[2]) + u;
+            //
+            //
             float d = depth_map->data[pixel_idx];
 
             if(d <= 0.0001f){
                 continue;
             }
+
+            //d = d * MAX_DEPTH_METERS;
+
+            //d = 1.0f / (d + 1e-5f); //this is shaky half the time is right other time it fails silently
 
             points[valid_points].z = d;
             points[valid_points].x = ((float)u - K->cx) * d / K->fx;

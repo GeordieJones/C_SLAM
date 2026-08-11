@@ -34,7 +34,7 @@ typedef struct{
 //assumes that the network has already been made along with the data
 //void Trainer_train(Network* net, Dataset* data, Hyperparameters* params, Progress* state);
 //batch version 
-void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* params, Progress* progress, int last_dataset_point);
+void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* params, Progress* progress, int last_dataset_point, int verbose);
 
 void Trainer_save_model(Network* net, Hyperparameters* params, Progress* progress);
 

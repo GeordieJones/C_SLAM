@@ -18,11 +18,12 @@ Network* Network_make(){
     network->Layer_gradients = NULL;
     network->current_loss = 0.0f;
     
+    printf("\t network made\n");
     return network;
 }
 
 
-void Network_add_dense(Network* net, Layer* layer){
+void Network_add_dense(Network* net, Layer* layer, int verbose){
     int new_layers = net->num_layers +1;
 
     NetworkLayer* temp_layers  = (NetworkLayer*)realloc(net->layers, sizeof(NetworkLayer) * new_layers);
@@ -34,16 +35,6 @@ void Network_add_dense(Network* net, Layer* layer){
         printf("ERROR out of memory when expanding\n");
         return;
     }
-
-/*
-    if(net->num_layers > 0){
-        Layer* prev_layer = (Layer*)temp_layers[net->num_layers - 1].layer_data;
-        printf("DEBUG: Prev output_dim: %d, New input_dim: %d\n", prev_layer->output_dim, layer->input_dim); // If it dies here, your Layer struct properties don't match!
-        if(prev_layer->output_dim != layer->input_dim){
-            printf("ERROR: dimesions of new layer do not mathc\n");
-            return;
-}
-    }*/
 
     if(net->num_layers > 0){
         NetworkLayer* prev_nl = &temp_layers[net->num_layers - 1];
@@ -58,6 +49,7 @@ void Network_add_dense(Network* net, Layer* layer){
             // If it's a 4D spatial volume, flatten it conceptually to match the incoming Dense input size
             if (prev_out_tensor->ndim == 4) {
                 prev_output_features = prev_out_tensor->shape[1] * prev_out_tensor->shape[2] * prev_out_tensor->shape[3];
+                if(verbose) printf("\t[NETWORK ADD DENSE] flattening prev_out tensor to %d", prev_output_features);
             } else {
                 prev_output_features = prev_out_tensor->shape[1];
             }
@@ -66,9 +58,9 @@ void Network_add_dense(Network* net, Layer* layer){
             prev_output_features = layer->input_dim;
         }
 
-        printf("DEBUG: Prev resolved elements: %d, New input_dim: %d\n", prev_output_features, layer->input_dim);
+        if(verbose) printf("\t[network add dense] Prev resolved elements: %d, New input_dim: %d\n", prev_output_features, layer->input_dim);
         if(prev_output_features != layer->input_dim){
-            printf("ERROR: dimensions of new layer do not match\n");
+            if(verbose) printf("ERROR: dimensions of new layer do not match\n");
             // Free the allocations we just expanded to avoid leaks
             net->layers = temp_layers;
             net->Layer_outputs = temp_outputs;
@@ -96,11 +88,12 @@ void Network_add_dense(Network* net, Layer* layer){
 
 
     net->num_layers = new_layers;
+    if(verbose) printf("\t[network add dense] num layers: %d | target idx: %d", new_layers, target_idx);
 
 }
 
 
-void Network_add_convolution(Network* net, Layer* layer, int out_height, int out_width) {
+void Network_add_convolution(Network* net, Layer* layer, int out_height, int out_width, int verbose) {
     int new_layers = net->num_layers + 1;
 
     NetworkLayer* temp_layers  = (NetworkLayer*)realloc(net->layers, sizeof(NetworkLayer) * new_layers);
@@ -120,18 +113,26 @@ void Network_add_convolution(Network* net, Layer* layer, int out_height, int out
         if (prev_nl->type == LAYER_CONVOLUTION) {
             Layer* prev_conv = (Layer*)prev_nl->layer_data;
             prev_channels = prev_conv->output_channels;
-        } else if (prev_nl->type == LAYER_POOLING || prev_nl->type == LAYER_UPSAMPLE || prev_nl->type == LAYER_ADD) {
+        } else if (prev_nl->type == LAYER_POOLING || prev_nl->type == LAYER_ADD) {
             Tensor* prev_out_tensor = net->Layer_outputs[net->num_layers - 1];
             prev_channels = prev_out_tensor->shape[1]; 
         } else if (prev_nl->type == LAYER_DENSE) {
             Layer* prev_dense = (Layer*)prev_nl->layer_data;
             prev_channels = prev_dense->output_dim;
+        } else if (prev_nl->type == LAYER_UPSAMPLE){
+            for(int idx = net->num_layers -1; idx >=0; idx--){
+                if(net->layers[idx].type == LAYER_CONVOLUTION){
+                    Layer* conv = (Layer*)net->layers[idx].layer_data;
+                    prev_channels = conv->output_channels;
+                    break;
+                }
+            }
         }
 
-        printf("DEBUG: Prev layer output channels: %d, New conv input channels: %d\n", prev_channels, layer->input_dim);
+        if(verbose) printf("\t[network add convolution] Prev layer output channels: %d, New conv input channels: %d\n", prev_channels, layer->input_dim);
         
         if(prev_channels != layer->input_dim){
-            printf("ERROR: convolution input channels do not match previous layer output channels\n");
+            if(verbose) printf("ERROR: convolution input channels do not match previous layer output channels\n");
             net->layers = temp_layers;
             net->Layer_outputs = temp_outputs;
             net->Layer_gradients = temp_gradients;
@@ -157,15 +158,17 @@ void Network_add_convolution(Network* net, Layer* layer, int out_height, int out
     // Network_forward will dynamically scale this buffer later if batch size changes
     //int temp_size[4] = {1, layer->output_channels, 4, 4};
     int temp_size[4] = {1, layer->output_channels, out_height, out_width};
+    if(verbose) printf("\t[network add convolution] new sizes( channels: 1 | idx2: %d | height: %d | width: %d)\n",layer->output_channels, out_height, out_width);
 
     // For safety with get_layer_output_shape, we assign a placeholder that matches element boundaries
     net->Layer_outputs[target_idx] = Tensor_make(4, temp_size);
     net->Layer_gradients[target_idx] = Tensor_make(4, temp_size);
 
     net->num_layers = new_layers;
+    if(verbose) printf("\t[network add convolution] new num layers: %d\n",net->num_layers);
 }
 
-void Network_add_pooling(Network* net, Layer* layer) {
+void Network_add_pooling(Network* net, Layer* layer, int verbose) {
     int new_layers = net->num_layers + 1;
 
     NetworkLayer* temp_layers  = (NetworkLayer*)realloc(net->layers, sizeof(NetworkLayer) * new_layers);
@@ -185,6 +188,7 @@ void Network_add_pooling(Network* net, Layer* layer) {
     net->layers[target_idx].type = LAYER_POOLING;
     net->layers[target_idx].layer_data = (void*)layer;
     net->layers[target_idx].skip_source_idx = -1;
+    if(verbose) printf("\t[network add pooling] skip source at target idx: %d\n",target_idx);
 
     int temp_size[4] = {
         1,
@@ -193,6 +197,8 @@ void Network_add_pooling(Network* net, Layer* layer) {
         layer->pooling_indices->shape[3]  // out_width
     };
 
+    if(verbose) printf("\t[network add pooling] (shapes) 1 | %d | %d | %d\n",layer->pooling_indices->shape[1] ,layer->pooling_indices->shape[2] ,layer->pooling_indices->shape[3]);
+
     net->Layer_outputs[target_idx] = Tensor_make(4, temp_size);
     net->Layer_gradients[target_idx] = Tensor_make(4, temp_size);
 
@@ -200,7 +206,7 @@ void Network_add_pooling(Network* net, Layer* layer) {
 }
 
 
-void Network_add_addition(Network* net, int skip_source_idx) {
+void Network_add_addition(Network* net, int skip_source_idx, int verbose) {
     net->num_layers++;
     net->layers = realloc(net->layers, net->num_layers * sizeof(NetworkLayer));
     net->Layer_outputs = realloc(net->Layer_outputs, net->num_layers * sizeof(Tensor*));
@@ -213,22 +219,40 @@ void Network_add_addition(Network* net, int skip_source_idx) {
 
     net->Layer_outputs[new_idx] = NULL;
     net->Layer_gradients[new_idx] = NULL;
+
+    if(verbose) printf("\t[network add addtion] new idx added: %d", new_idx);
 }
 
+void Network_add_upsample(Network* net, int scale_factor, int verbose) {
+    // 1. Expand arrays
+    int new_layers = net->num_layers + 1;
+    NetworkLayer* temp_layers = (NetworkLayer*)realloc(net->layers, sizeof(NetworkLayer) * new_layers);
+    Tensor** temp_outputs = (Tensor**)realloc(net->Layer_outputs, sizeof(Tensor*) * new_layers);
+    Tensor** temp_gradients = (Tensor**)realloc(net->Layer_gradients, sizeof(Tensor*) * new_layers);
 
-void Network_add_upsample(Network* net, int scale_factor) {
-    net->num_layers++;
-    net->layers = realloc(net->layers, net->num_layers * sizeof(NetworkLayer));
-    net->Layer_outputs = realloc(net->Layer_outputs, net->num_layers * sizeof(Tensor*));
-    net->Layer_gradients = realloc(net->Layer_gradients, net->num_layers * sizeof(Tensor*));
+    if(!temp_layers || !temp_outputs || !temp_gradients) {
+        printf("ERROR: Memory allocation failed in Network_add_upsample\n");
+        return;
+    }
 
-    int new_idx = net->num_layers - 1;
+    net->layers = temp_layers;
+    net->Layer_outputs = temp_outputs;
+    net->Layer_gradients = temp_gradients;
+
+    // 2. Setup layer metadata
+    int new_idx = net->num_layers;
     net->layers[new_idx].type = LAYER_UPSAMPLE;
-    net->layers[new_idx].layer_data = NULL;
-    net->layers[new_idx].skip_source_idx = scale_factor; 
+    // We store the scale factor in skip_source_idx as a trick
+    // since Upsample doesn't have a source index.
+    net->layers[new_idx].skip_source_idx = scale_factor;
+    if(verbose) printf("\t[network add upsample] upsample doesnt have source index so it is set to: %d", scale_factor);
 
-    net->Layer_outputs[new_idx] = NULL;
-    net->Layer_gradients[new_idx] = NULL;
+    // 3. Initialize placeholders (Forward loop will auto-resize these)
+    int default_shape[4] = {1, 1, 1, 1};
+    net->Layer_outputs[new_idx] = Tensor_make(4, default_shape);
+    net->Layer_gradients[new_idx] = Tensor_make(4, default_shape);
+
+    net->num_layers = new_layers;
 }
 
 
@@ -240,9 +264,35 @@ static void get_layer_output_shape(const Network* net, int layer_idx, const Tens
     if (nl->type == LAYER_DENSE) {
       // [Batch, Output_Dim]
         Layer* dense = (Layer*)nl->layer_data;
+
+
+
+        if (layer_idx == net->num_layers - 1) {
+
+            Tensor* first_layer_out = net->Layer_outputs[0];
+            if (first_layer_out && first_layer_out->ndim == 4) {
+                int orig_height = first_layer_out->shape[2]; // e.g., 120
+                int orig_width  = first_layer_out->shape[3]; // e.g., 160
+                
+                // Does this terminal dense layer match the pixel canvas size?
+                if (dense->output_dim == (orig_height * orig_width)) {
+                    *out_ndim = 4;
+                    out_shape[0] = input->shape[0]; // Batch size
+                    out_shape[1] = 1;               // 1 Channel (Spatial Depth Map)
+                    out_shape[2] = orig_height;     // Dynamically match your exact camera height config
+                    out_shape[3] = orig_width;      // Dynamically match your exact camera width config
+                    return;
+                }
+            }
+
+        }
+
+
         *out_ndim = 2;
         out_shape[0] = input->shape[0]; // Batch size
         out_shape[1] = dense->output_dim;
+        out_shape[2] = 0; 
+        out_shape[3] = 0;
 
     } else if (nl->type == LAYER_CONVOLUTION) {
         //[Batch, Channels, Height, Width]
@@ -251,9 +301,11 @@ static void get_layer_output_shape(const Network* net, int layer_idx, const Tens
         out_shape[0] = input->shape[0]; // Batch 
         out_shape[1] = conv->output_channels;
 
-        //using CNN
-        out_shape[2] = ((input->shape[2] - conv->kernel_size + 2 * conv->padding) / conv->stride) + 1;
-        out_shape[3] = ((input->shape[3] - conv->kernel_size + 2 * conv->padding) / conv->stride) + 1;
+        int h_num = input->shape[2] - conv->kernel_size + 2 * conv->padding;
+        int w_num = input->shape[3] - conv->kernel_size + 2 * conv->padding;
+        
+        out_shape[2] = (h_num < 0 ? 0 : (h_num / conv->stride)) + 1;
+        out_shape[3] = (w_num < 0 ? 0 : (w_num / conv->stride)) + 1;
 
     } else if (nl->type == LAYER_POOLING) {
         Layer* pool = (Layer*)nl->layer_data;
@@ -261,8 +313,13 @@ static void get_layer_output_shape(const Network* net, int layer_idx, const Tens
         out_shape[0] = input->shape[0]; // Batch size
         out_shape[1] = input->shape[1]; // Channels stay the same
 
-        out_shape[2] = ((input->shape[2] - pool->pool_size) / pool->stride) + 1;
-        out_shape[3] = ((input->shape[3] - pool->pool_size) / pool->stride) + 1;
+        int h_num = input->shape[2] - pool->pool_size;
+        int w_num = input->shape[3] - pool->pool_size;
+
+        out_shape[2] = (h_num < 0 ? 0 : (h_num / pool->stride)) + 1;
+        out_shape[3] = (w_num < 0 ? 0 : (w_num / pool->stride)) + 1;
+        
+
     } else if (net->layers[layer_idx].type == LAYER_ADD) {
 
         *out_ndim = input->ndim;
@@ -279,31 +336,26 @@ static void get_layer_output_shape(const Network* net, int layer_idx, const Tens
         out_shape[3] = input->shape[3] * scale_factor;
     }
 
-    // needed to inspect the NEXT layer to adjust shapes
-
-    if (layer_idx + 1 < net->num_layers) {
-        NetworkLayer* next_nl = &net->layers[layer_idx + 1];
-        if (next_nl->type == LAYER_DENSE && *out_ndim == 4) {            
-            int flat_features = out_shape[1] * out_shape[2] * out_shape[3];
-            *out_ndim = 2;
-            out_shape[1] = flat_features;
-        }
-    }
-   
 }
 
 
 
-
-
-
-
-
-
-
-Tensor* Network_forward(Network* net, const Tensor* input){
+Tensor* Network_forward(Network* net, const Tensor* input, int verbose){
     if(!net || !input) return NULL;    
-    //int batch_size = input->shape[0];
+
+    if(verbose) printf("\n=== MODEL ARCHITECTURE SHAPE RUNTIME GRAPH ===\n");
+    if(verbose){ 
+        for(int j = 0; j < net->num_layers; j++) {
+            Tensor* out_t = net->Layer_outputs[j];
+            printf("Layer %2d [Type Enum: %d]: Placeholder Shape -> [%d, %d, %d, %d]\n",
+                   j, net->layers[j].type, 
+                   out_t ? out_t->shape[0] : -1,
+                   out_t ? out_t->shape[1] : -1,
+                   out_t ? out_t->shape[2] : -1,
+                   out_t ? out_t->shape[3] : -1);
+        }
+        printf("==============================================\n\n");
+    }
 
     for(int i = 0; i < net->num_layers; i++){
         Tensor* current_input = (i == 0) ? (Tensor*)input : net->Layer_outputs[i-1];
@@ -311,13 +363,16 @@ Tensor* Network_forward(Network* net, const Tensor* input){
         int target_shape[4] = {0};
         get_layer_output_shape(net, i, current_input, &target_ndim, target_shape);
 
+        if(verbose) printf("about to go into tensor_matches_shape\n");
         if(!Tensor_matches_shape(net->Layer_outputs[i], target_ndim, target_shape)){
             Tensor_free(net->Layer_outputs[i]);
+            if(verbose) printf("\t[network forward before tensor make for layer outputs] target_ndim: %d, target_shape: [%d, %d, %d, %d]\n", target_ndim, target_shape[0], target_shape[1], target_shape[2], target_shape[3]);
             net->Layer_outputs[i] = Tensor_make(target_ndim,target_shape); 
         }
 
         if(!Tensor_matches_shape(net->Layer_gradients[i], target_ndim, target_shape)){            
             Tensor_free(net->Layer_gradients[i]);
+            if(verbose) printf("\t[network forward before tensor make for layer gradients] target_ndim: %d, target_shape: [%d, %d, %d, %d]\n", target_ndim, target_shape[0], target_shape[1], target_shape[2], target_shape[3]);
             net->Layer_gradients[i] = Tensor_make(target_ndim, target_shape); 
         }
 
@@ -328,9 +383,9 @@ Tensor* Network_forward(Network* net, const Tensor* input){
         
         //later make case for more types
         if(net->layers[i].type == LAYER_DENSE){
-            DenseLayer_forward(layer, current_input, current_output);
+            DenseLayer_forward(layer, current_input, current_output, verbose);
         }else if(net->layers[i].type == LAYER_CONVOLUTION){
-            ConvolutionLayer_forward(layer, current_input, current_output);     
+            ConvolutionLayer_forward(layer, current_input, current_output, verbose);     
         }else if(net->layers[i].type == LAYER_POOLING){
             PoolingLayer_forward(layer, current_input, current_output);
         }else if(net->layers[i].type == LAYER_ADD){ 
@@ -343,16 +398,17 @@ Tensor* Network_forward(Network* net, const Tensor* input){
         }
 
     }
+    if(verbose) printf("exiting network forward\n");
     
     return net->Layer_outputs[net->num_layers-1];
 }
 
 
 
-void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_input){
+void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_input, int verbose){
     
     for(int i = net->num_layers -1; i>= 0; i--){
-        printf("DEBUG: Processing Layer %d (Type Enum Value: %d)\n", i, net->layers[i].type);
+        if(verbose) printf("DEBUG: Processing Layer %d (Type Enum Value: %d)\n", i, net->layers[i].type);
 
         Tensor* current_output_gradient = NULL;
         if(i == net->num_layers -1){
@@ -361,7 +417,7 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
             current_output_gradient = net->Layer_gradients[i];
         }
 
-        printf("  -> current_output_gradient: %s (Elements: %d)\n",current_output_gradient ? "VALID" : "NULL",current_output_gradient ? current_output_gradient->total_elements : 0);
+        if(verbose) printf("  -> current_output_gradient: %s (Elements: %d)\n",current_output_gradient ? "VALID" : "NULL",current_output_gradient ? current_output_gradient->total_elements : 0);
 
         Tensor* current_input_gradient = NULL;
         if(i == 0){ 
@@ -370,23 +426,33 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
             current_input_gradient = net->Layer_gradients[i-1];
         }
 
-        printf("  -> current_input_gradient: %s\n", current_input_gradient ? "VALID" : "NULL");
+        if(verbose) printf("  -> current_input_gradient: %s\n", current_input_gradient ? "VALID" : "NULL");
 
         Layer* layer = (Layer*)net->layers[i].layer_data;
 
 
         if(net->layers[i].type == LAYER_DENSE){ 
-            printf("  -> Executing Dense Layer Backward...\n");
-            DenseLayer_backward(layer, current_output_gradient, current_input_gradient);
+            if(verbose) printf("  -> Executing Dense Layer Backward...\n");
+            //------------------------------
+
+            if (current_output_gradient && current_output_gradient->ndim == 4) {
+                current_output_gradient->ndim = 2;
+                current_output_gradient->shape[1] = current_output_gradient->shape[1] * current_output_gradient->shape[2] * current_output_gradient->shape[3];
+                current_output_gradient->shape[2] = 0;
+                current_output_gradient->shape[3] = 0;
+            }
+
+            //------------------------------
+            DenseLayer_backward(layer, current_output_gradient, current_input_gradient, verbose);
         }else if(net->layers[i].type == LAYER_CONVOLUTION){
-            printf("  -> Executing Convolution Layer Backward...\n");
+            if(verbose) printf("  -> Executing Convolution Layer Backward...\n");
             if(!layer->x_cache) printf("     WARNING: layer->x_cache is NULL!\n");
-            ConvolutionLayer_backward(layer, current_output_gradient, current_input_gradient);     
+            ConvolutionLayer_backward(layer, current_output_gradient, current_input_gradient, verbose);     
         }else if(net->layers[i].type == LAYER_POOLING){
-            printf("  -> Executing Pooling Layer Backward...\n");
+            if(verbose) printf("  -> Executing Pooling Layer Backward...\n");
             PoolingLayer_backward(layer, current_output_gradient, current_input_gradient);
         }else if(net->layers[i].type == LAYER_ADD){
-            printf("  -> Executing Add Layer Backward (Skip Index: %d)...\n", net->layers[i].skip_source_idx);
+            if(verbose) printf("  -> Executing Add Layer Backward (Skip Index: %d)...\n", net->layers[i].skip_source_idx);
             if(i > 0){
                 for(int g = 0; g < current_output_gradient->total_elements; g++){
                     current_input_gradient->data[g] = current_output_gradient->data[g];
@@ -395,73 +461,45 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
                 //check you added skip_source_idx to the struct later
             int skip_idx = net->layers[i].skip_source_idx;
             Tensor* skip_grad = net->Layer_gradients[skip_idx];
-            printf("     -> skip_grad pointer: %p\n", (void*)skip_grad);
+            if(verbose) printf("     -> skip_grad pointer: %p\n", (void*)skip_grad);
 
             if (!skip_grad) {
                 printf("     -> ERROR: skip_grad is NULL at index %d!\n", skip_idx);
             } else {
-                printf("     -> skip_grad elements: %d\n", skip_grad->total_elements);
+                if(verbose) printf("     -> skip_grad elements: %d\n", skip_grad->total_elements);
                 for(int g = 0; g < current_output_gradient->total_elements; g++){
                     skip_grad->data[g] += current_output_gradient->data[g];
                 }
             }         
         }else if(net->layers[i].type == LAYER_UPSAMPLE){
-            printf("  -> Executing Upsample Layer Backward...\n");
+            if(verbose) printf("  -> Executing Upsample Layer Backward...\n");
             int scale_factor = net->layers[i].skip_source_idx;
             Layer_backward_upsample(current_output_gradient, current_input_gradient, scale_factor);
         }
-        printf("DEBUG: Layer %d Complete.\n\n", i);
+        if(verbose) printf("DEBUG: Layer %d Complete.\n\n", i);
     }
 }
 
 
 
 
-void Network_update(Network* net, float learning_rate){
+void Network_update(Network* net, float learning_rate, int verbose){
     for(int i = 0; i < net->num_layers; i++){
         int type = net->layers[i].type;
         void* data = net->layers[i].layer_data;
 
          if(type == LAYER_DENSE || type == LAYER_CONVOLUTION) {
             if (data != NULL) {
-                printf("  -> Calling Layer_update on Layer %d...\n", i);
+                if(verbose) printf("  -> Calling Layer_update on Layer %d...\n", i);
                 Layer* layer = (Layer*)data;
                 Layer_update(layer, learning_rate);
-                printf("  -> Layer %d updated successfully.\n", i);
+                if(verbose) printf("  -> Layer %d updated successfully.\n", i);
             } else {
                 printf("  -> WARNING: Layer %d is weights-based but data pointer is NULL!\n", i);
             }
         }
     } 
 }
-
-/*
-void Network_update(Network* net, float learning_rate){
-    printf("\n=== STARTING NETWORK PARAMETER UPDATE DIAGNOSTICS ===\n");
-    for(int i = 0; i < net->num_layers; i++){
-        int type = net->layers[i].type;
-        void* data = net->layers[i].layer_data;
-        
-        printf("DEBUG: Updating Layer %d | Type Enum Value: %d | Data Pointer: %p\n", i, type, data);
-        
-        // Explicitly only let DENSE and CONVOLUTION pass to Layer_update!
-        if(type == LAYER_DENSE || type == LAYER_CONVOLUTION) {
-            if (data != NULL) {
-                printf("  -> Calling Layer_update on Layer %d...\n", i);
-                Layer* layer = (Layer*)data;
-                Layer_update(layer, learning_rate);
-                printf("  -> Layer %d updated successfully.\n", i);
-            } else {
-                printf("  -> WARNING: Layer %d is weights-based but data pointer is NULL!\n", i);
-            }
-        } else {
-            printf("  -> Skipping non-parametric structural layer (Type %d)\n", type);
-        }
-    }
-    printf("=== PARAMETER UPDATE COMPLETED CLEANLY ===\n");
-}
-
-*/
 
 
 float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor* targets, LossType loss_type, Tensor* loss_gradient_dest){
@@ -471,10 +509,11 @@ float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor
         return 0.0f;
     }
 
-    if(loss_gradient_dest->shape[0] != predictions->shape[0] || loss_gradient_dest->shape[1] != predictions->shape[1]){
-        printf("ERROR: loss_gradient_dest shape mismatch!\n");
+    if(loss_gradient_dest->total_elements != predictions->total_elements){
+        printf("ERROR: loss_gradient_dest capacity mismatch! (Expected: %d, Got: %d)\n", 
+               predictions->total_elements, loss_gradient_dest->total_elements);
         return 0.0f;
-    }
+    }   
     
     float avg_loss = 0.0f;
 
@@ -511,13 +550,6 @@ float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor
 
 
 
-
-
-
-
-
-
-
 void Network_free(Network* net){
     for(int i = 0; i < net->num_layers; i++){
         if(net->layers[i].layer_data){
@@ -536,6 +568,8 @@ void Network_free(Network* net){
     if(net->layers) free(net->layers);
     if(net->Layer_gradients) free(net->Layer_gradients);
     if(net->Layer_outputs) free(net->Layer_outputs);
+
+    printf("\t[network free] freed network\n");
 
     free(net);
 }

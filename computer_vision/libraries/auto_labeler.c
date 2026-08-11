@@ -511,7 +511,7 @@ void AutoLabeler_export_causal_scene_dataset(AutoLabeler* labeler, SceneGraph* f
             int behind_camera = 0;
 
             for (int c = 0; c < 8; c++) {
-                Point3D local_corner = transform_point(world_corners[c], world_to_camera_transform);
+                Point3D local_corner = transform_identity_3D(&world_to_camera_transform, &world_corners[c]);
 
                 if (local_corner.z <= 0.1f) {
                     behind_camera++;
@@ -543,7 +543,7 @@ void AutoLabeler_export_causal_scene_dataset(AutoLabeler* labeler, SceneGraph* f
                 generated_target.class_id = obj->id;
                 generated_target.confidence = 1.00f;
 
-                append_label_to_dataset_stream(csv_file, sequence_batch_id + t, obj->id, generated_target);
+                append_label_to_dataset(output_csv_path, sequence_batch_id + t, obj->id, generated_target);
             }
         }
     }

@@ -37,29 +37,29 @@ typedef enum {
 Network* Network_make();
 
 
-void Network_add_dense(Network* net, Layer* dense_layer);
+void Network_add_dense(Network* net, Layer* dense_layer, int verbose);
 
-void Network_add_convolution(Network* net, Layer* convolution_layer, int out_height, int out_width);
+void Network_add_convolution(Network* net, Layer* convolution_layer, int out_height, int out_width, int verbose);
 
-void Network_add_pooling(Network* net, Layer* pooling_layer);
+void Network_add_pooling(Network* net, Layer* pooling_layer, int verbose);
 
-void Network_add_addition(Network* net, int skip_source_idx);
+void Network_add_addition(Network* net, int skip_source_idx, int verbose);
 
-void Network_add_upsample(Network* net, int scale_factor);
-
-
-Tensor* Network_forward(Network* net, const Tensor* input);
+void Network_add_upsample(Network* net, int scale_factor, int verbose);
 
 
-void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_input);
+Tensor* Network_forward(Network* net, const Tensor* input, int verbose);
 
 
-void Network_update(Network* net, float learning_rate);
+void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_input, int verbose);
+
+
+void Network_update(Network* net, float learning_rate, int verbose);
 
 float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor* targets, LossType loss_type, Tensor* loss_gradient_dest);
 
 
-void Network_add_addition(Network* net, int skip_source_idx);
+void Network_add_addition(Network* net, int skip_source_idx, int verbose);
 
 
 void Network_free(Network* net);

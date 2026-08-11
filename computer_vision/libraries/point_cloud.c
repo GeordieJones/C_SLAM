@@ -3,13 +3,14 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <math.h>
 
 
 
 
 
-
-PointCloud* PointCloud_make(int initial_capactiy){
+PointCloud* PointCloud_make(int initial_capacity){
     PointCloud* cloud = (PointCloud*)malloc(sizeof(PointCloud));
 
     if(!cloud){
@@ -64,12 +65,12 @@ void PointCloud_free(PointCloud* cloud){
 
 
 
-int PointCloud_export_ply(PointCloud* cloud, const char* filename){
+int PointCloud_export_ply(const PointCloud* cloud, const char* filename){
     
     FILE* file = fopen(filename, "w");
     if(!file){
         fprintf(stderr, "ERROR: could not open file %s\n", filename);
-        return NULL;
+        return 0;
     }
 
     fprintf(file, "ply\n");

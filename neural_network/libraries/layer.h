@@ -27,6 +27,9 @@ typedef struct {
     int output_channels;
     int pool_size;
 
+    int scale_factor;
+
+
 
     struct Layer* skip_source_layer;
  
@@ -53,25 +56,25 @@ void img2col(const Tensor* input, int batch_idx, int channels, int height, int w
 void col2img(const Tensor* input, int batch_idx, int channels, int height, int width, int kernel_size, int stride, int padding, Tensor* output);
 
 
-Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation);
+Layer* Layer_make_dense(int input_dim, int output_dim, ActivationType activation, int verbose);
 
-Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, int in_width, int kernel_size, int stride, int padding, ActivationType activation);
+Layer* Layer_make_convolution(int in_channels, int out_channels, int in_height, int in_width, int kernel_size, int stride, int padding, ActivationType activation, int verbose);
 
-Layer* Layer_make_pooling(int in_channels, int in_height, int in_width, int pool_size, int stride);
+Layer* Layer_make_pooling(int in_channels, int in_height, int in_width, int pool_size, int stride, int verbose);
 
 void Layer_free(Layer* self);
 
-void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs);
+void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs, int verbose);
 
-void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_input);
+void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_input, int verbose);
 
 void Layer_update(Layer* layer, float learning_rate);
 
+void Layer_upsample();
 
+void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output, int verbose);
 
-void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output);
-
-void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tensor* input_gradient);
+void ConvolutionLayer_backward(Layer* layer, const Tensor* output_gradient, Tensor* input_gradient, int verbose);
 
 
 void PoolingLayer_forward(Layer* layer, const Tensor* input, Tensor* output);

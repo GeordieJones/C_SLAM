@@ -4,6 +4,7 @@
 #include "stb_image_write.h"
 
 #include "image_decoders.h"
+#include "slam_math.h"
 #include "../../neural_network/libraries/tensor.h"
 
 #include <stdio.h>
@@ -13,6 +14,8 @@
 
 
 Tensor* Image_load_to_tensor(const char* filepath, ColorChannelOrder channel_order, float mapping_val){
+
+    (void)channel_order;
 
      if(mapping_val != 255.0 && mapping_val != 1.0){
         printf("ERROR: mapping val must be either 1.0 or 255.0\n");
@@ -190,7 +193,7 @@ static int compare_boxes(const void* a, const void* b) {
 
 BoundingBox2D* Image_nonmax_suppression(BoundingBox2D* boxes, int box_count, float iou_threshold, int* out_filtered_count){
 
-    int filtered_count = box_count;
+    //int filtered_count = box_count;
 
     *out_filtered_count = 0;
     BoundingBox2D* output = (BoundingBox2D*)malloc(10 * sizeof(BoundingBox2D));

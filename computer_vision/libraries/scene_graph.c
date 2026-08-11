@@ -86,9 +86,10 @@ void SceneGraph_free(SceneGraph* graph) {
 
 
 
-
-
-TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_t* out_cluster_count, float dist_thresh){
+/* =========================================================================
+ * UNDERLYING FIX START: Pass camera_pose to transform clusters into World Space
+ * ========================================================================= */
+TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_t* out_cluster_count, float dist_thresh, Transform3D camera_pose){
 
     uint32_t max_leaves = 20000;
     Point3D* leaf_points = (Point3D*)malloc(max_leaves * sizeof(Point3D));
@@ -102,8 +103,6 @@ TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_
     }
 
     int* visited = (int*)calloc(total_points, sizeof(int));
-    
-   
     uint32_t cluster_capacity = 128;
     TrackedObject* found_clusters = (TrackedObject*)malloc(cluster_capacity * sizeof(TrackedObject));
     uint32_t cluster_idx = 0;
@@ -123,7 +122,6 @@ TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_
         float min_x = 10000.0f, min_y = 10000.0f, min_z = 10000.0f;
         float max_x = -10000.0f, max_y = -10000.0f, max_z = -10000.0f;
 
-
         while (head < tail) {
             int curr_idx = queue[head];
             head++;
@@ -141,7 +139,6 @@ TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_
             for (int j = 0; j < total_points; j++) {
                 if (visited[j] == 1) continue;
 
-                //two functions expect const pointers to Point3D's
                 Point3D delta = vector_diff(&curr_pt, &leaf_points[j]);
                 float dist = vector_magnitude(&delta);
 
@@ -153,27 +150,30 @@ TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_
             }
         }
 
-        BoundingBox3D cluster_box;
-        cluster_box.min_bounds.x = min_x;
-        cluster_box.min_bounds.y = min_y;
-        cluster_box.min_bounds.z = min_z;
-        cluster_box.max_bounds.x = max_x;
-        cluster_box.max_bounds.y = max_y;
-        cluster_box.max_bounds.z = max_z;
+        // 1. Compute the local camera-space bounding box
+        BoundingBox3D local_box;
+        local_box.min_bounds.x = min_x;
+        local_box.min_bounds.y = min_y;
+        local_box.min_bounds.z = min_z;
+        local_box.max_bounds.x = max_x;
+        local_box.max_bounds.y = max_y;
+        local_box.max_bounds.z = max_z;
 
+        // 2. CRITICAL FIX: Transform the local cluster box into WORLD SPACE 
+        // using the camera pose matrix so it matches the world-space scene graph!
+        BoundingBox3D world_box = transform_bbox(local_box, camera_pose);
 
         if (cluster_idx >= cluster_capacity) {
             cluster_capacity *= 2;
             found_clusters = (TrackedObject*)realloc(found_clusters, cluster_capacity * sizeof(TrackedObject));
         }
 
-
-        TrackedObject* temp_obj = TrackedObject_make(0, "unknown", cluster_box);
+        // 3. Instantiate the tracked object using the absolute world coordinate box
+        TrackedObject* temp_obj = TrackedObject_make(0, "unknown", world_box);
         found_clusters[cluster_idx] = *temp_obj;
         free(temp_obj); 
         cluster_idx++;
     }
-
 
     free(queue);
     free(visited);
@@ -181,11 +181,10 @@ TrackedObject* SceneGraph_extract_clusters_from_octree(OctreeNode* root, uint32_
 
     *out_cluster_count = cluster_idx;
     return found_clusters;
-
 }
-
-
-
+/* =========================================================================
+ * UNDERLYING FIX END
+ * ========================================================================= */
 
 
 

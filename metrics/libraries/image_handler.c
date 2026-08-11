@@ -24,8 +24,8 @@ void Diagnostic_dump_depth(const char* prefix, Tensor* preprocessed_tensor, Tens
     snprintf(filename, sizeof(filename), "%s_2_preprocessed.pgm", prefix);
     FILE* f_gray = fopen(filename, "wb");
     if (f_gray) {
-        int p_h = preprocessed_tensor->shape[0];
-        int p_w = preprocessed_tensor->shape[1];
+        int p_h = preprocessed_tensor->shape[2];//changed from 0 to 2
+        int p_w = preprocessed_tensor->shape[3];//changed from 1 to 3
         
         fprintf(f_gray, "P5\n%d %d\n255\n", p_w, p_h);
         for (int i = 0; i < p_h * p_w; i++) {
@@ -38,8 +38,8 @@ void Diagnostic_dump_depth(const char* prefix, Tensor* preprocessed_tensor, Tens
     snprintf(filename, sizeof(filename), "%s_3_depth_map.txt", prefix);
     FILE* f_depth = fopen(filename, "w");
     if (f_depth) {
-        int d_h = depth_prediction->shape[0];
-        int d_w = depth_prediction->shape[1];
+        int d_h = depth_prediction->shape[2];//same as above
+        int d_w = depth_prediction->shape[3];//same
         
         fprintf(f_depth, "%d %d\n", d_h, d_w);
         for (int i = 0; i < d_h * d_w; i++) {

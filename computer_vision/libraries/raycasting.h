@@ -50,7 +50,7 @@ OctreeNode* Octree_make_node(Point3D min_b, Point3D max_b);
 void Octree_free(OctreeNode* root);
 
 
-void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D* direction, float t0, float t1);
+void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D* direction, float t0, float t1, int is_initializing);
 
 
 // Computes a normalized unit vector direction pointing from origin to end_point
@@ -70,10 +70,10 @@ int Ray_box_intersect(const Point3D* origin, const Point3D* direction, const Poi
  * Stepped sequential traversal. Marches through leaf voxels directly
  * along the ray line tracking boundary plane crossings.
  */
-void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* end_point);
+void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* end_point, int is_initializing);
 
 
-void Octree_insert_ray(OctreeNode* root, const Point3D* origin, const Point3D* end_point);
+void Octree_insert_ray(OctreeNode* root, const Point3D* origin, const Point3D* end_point, int is_initializing);
 
 
 int Octree_get_child_index(OctreeNode* parent, const Point3D* point);

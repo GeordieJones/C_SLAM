@@ -64,7 +64,9 @@ OctreeNode* Octree_make_node(Point3D min_b, Point3D max_b){
         node->stability_update = 1; // should start needing update
         node->min_bounds = min_b;
         node->max_bounds = max_b;
+        #if !USE_MEMORY_POOL
         for(int i = 0; i < 8; i++)  SET_CHILD(node, i, NULL);
+        #endif
     }
     
     return node;
@@ -98,7 +100,7 @@ Point3D Ray_compute_direction(const Point3D* origin, const Point3D* end_point){
     return vector_normalize(&delta);
 }
 
-void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D* direction, float t0, float t1) {
+void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D* direction, float t0, float t1, int is_initializing) {
     if (!node) return;
 
     if (t0 > t1) return;
@@ -117,7 +119,7 @@ void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D*
         //telemetry counter
         g_raycast_total_voxels++;
 
-        if (child->stability == NODE_STATIC) {
+        if (!is_initializing && child->stability == NODE_STATIC) {
             g_raycast_static_skipped++;
             continue;
         }
@@ -130,89 +132,12 @@ void Octree_traverse_ray(OctreeNode* node, const Point3D* origin, const Point3D*
             float active_tmax = (child_tmax < t1) ? child_tmax : t1;
             
             if (active_tmin <= active_tmax) {
-                Octree_traverse_ray(child, origin, direction, active_tmin, active_tmax);
+                Octree_traverse_ray(child, origin, direction, active_tmin, active_tmax, is_initializing);
             }
         }
     }
 }
 
-
-
-
-
-//==========================================================================================
-//                                   OPTION A - RAY BOX
-
-
-/*
- *THIS IS THE SAFE ORGININAL DESIGN
- *
- *
-int Ray_box_intersect(const Point3D* origin, const Point3D* direction, const Point3D* min_bounds, const Point3D* max_bounds, float* t_min, float* t_max){
-
-    float tmin = -1e7f;
-    float tmax =  1e7f;
-
-    if(direction->x == 0.0f){
-        if(origin->x < min_bounds->x || origin->x > max_bounds->x){
-            return 0;
-        }
-    }else{
-        float tx1 = (min_bounds->x - origin->x) / direction->x; 
-        float tx2 = (max_bounds->x - origin->x) / direction->x; 
-
-        float tx_entry = (tx1 > tx2) ? tx2 : tx1;
-        float tx_exit = (tx1 > tx2) ? tx1 : tx2;
- 
-        if(tx_entry > tmin) tmin = tx_entry;
-        if(tx_exit < tmax) tmax = tx_exit;
-    }
-
-
-
-    if(direction->y == 0.0f){
-        if(origin->y < min_bounds->y || origin->y > max_bounds->y){
-            return 0;
-        }
-    }else{
-        float ty1 = (min_bounds->y - origin->y) / direction->y; 
-        float ty2 = (max_bounds->y - origin->y) / direction->y; 
-
-        float ty_entry = (ty1 > ty2) ? ty2 : ty1;
-        float ty_exit = (ty1 > ty2) ? ty1 : ty2;
-
-        if(ty_entry > tmin) tmin = ty_entry;
-        if(ty_exit < tmax) tmax = ty_exit;
-
-    }
-
-
-
-    if(direction->z == 0.0f){
-        if(origin->z < min_bounds->z || origin->z > max_bounds->z){
-            return 0;
-        }
-    }else{
-        float tz1 = (min_bounds->z - origin->z) / direction->z; 
-        float tz2 = (max_bounds->z - origin->z) / direction->z; 
-
-        float tz_entry = (tz1 > tz2) ? tz2 : tz1;
-        float tz_exit = (tz1 > tz2) ? tz1 : tz2;
-
-        if(tz_entry > tmin) tmin = tz_entry;
-        if(tz_exit < tmax) tmax = tz_exit;
-
-    }
-
-    if(tmin > tmax) return 0;
-    if(tmax < 0.0f) return 0;
-
-    *t_min = tmin;
-    *t_max = tmax;
-
-    return 1;
-}
-*/
 
 
 //This IS THE OPTIMIZE VERSION WITH DIVSION SKIPS AND ASSUMED DIVIDE BY ZERO SAFTY
@@ -260,7 +185,7 @@ int Ray_box_intersect(const Point3D* origin, const Point3D* direction, const Poi
 //==========================================================================================
 //                                 OPTION B - GRID TRAVERSAL
 
-void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* end_point) {
+void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* end_point, int is_initializing) {
     if (!root) return;
 
     float tmin = 0.0f;
@@ -318,7 +243,7 @@ void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* en
         if (child != NULL) {
 
             //telemetry counter for option B
-            if (child->stability == NODE_STATIC) {
+            if (!is_initializing && child->stability == NODE_STATIC) {
                 g_raycast_static_skipped++;
             } else {
                 child->state = VOXEL_FREE;
@@ -347,23 +272,56 @@ void Ray_dda_traverse(OctreeNode* root, const Point3D* origin, const Point3D* en
 }
 
 
-void Octree_insert_ray(OctreeNode* root, const Point3D* origin, const Point3D* end_point) {
+void Octree_insert_ray(OctreeNode* root, const Point3D* origin, const Point3D* end_point, int is_initializing) {
     if (!root) return;
 
+    
 #if TRAVERSAL_ALGORITHM == 0
     Point3D direction = Ray_compute_direction(origin, end_point);
     float tmin = 0.0f, tmax = 0.0f;
     
     if (Ray_box_intersect(origin, &direction, &root->min_bounds, &root->max_bounds, &tmin, &tmax)) {
-        Octree_traverse_ray(root, origin, &direction, tmin, tmax);
+        Octree_traverse_ray(root, origin, &direction, tmin, tmax, is_initializing);
     }
 #elif TRAVERSAL_ALGORITHM == 1
     Ray_dda_traverse(root, origin, end_point);
 #endif
 
+    // TARGET DEPTH MAX SETTING (Change this to set your mapping voxel resolution details)
+    // E.g., depth level 5 splits your 20m scene into ~62cm blocks. Level 7 splits it into ~15cm voxels.
+    int max_depth_limit = 6; 
     OctreeNode* current = root;
-    while (current && CHILD_EXISTS(current, 0)) {
+
+    for (int depth = 0; depth < max_depth_limit; depth++) {
         int idx = Octree_get_child_index(current, end_point);
+
+        // If the target octant branch does not exist, build it dynamically!
+        if (!CHILD_EXISTS(current, idx)) {
+            
+            // Calculate spatial dimensions for the split quadrants
+            Point3D c_min = current->min_bounds;
+            Point3D c_max = current->max_bounds;
+            Point3D center;
+            center.x = (c_min.x + c_max.x) * 0.5f;
+            center.y = (c_min.y + c_max.y) * 0.5f;
+            center.z = (c_min.z + c_max.z) * 0.5f;
+
+            Point3D ch_min, ch_max;
+            // Map bits out to bounding box splits
+            ch_min.x = (idx & 4) ? center.x : c_min.x;
+            ch_max.x = (idx & 4) ? c_max.x  : center.x;
+            ch_min.y = (idx & 2) ? center.y : c_min.y;
+            ch_max.y = (idx & 2) ? c_max.y  : center.y;
+            ch_min.z = (idx & 1) ? center.z : c_min.z;
+            ch_max.z = (idx & 1) ? c_max.z  : center.z;
+
+            OctreeNode* child_node = Octree_make_node(ch_min, ch_max);
+            if (!child_node) {
+                break; // Pool or memory exhaustion break guard
+            }
+            SET_CHILD(current, idx, child_node);
+        }
+
         current = GET_CHILD(current, idx);
     }
 
@@ -464,11 +422,23 @@ void Octree_invalidate_static_region(OctreeNode* root, const Point3D* min_bound,
 static void gather_leaves_recursive(OctreeNode* node, Point3D* buffers, int* tracking_idx, int max_tracker) {
     if (node == NULL || *tracking_idx >= max_tracker) return;
 
-    int is_leaf = !CHILD_EXISTS(node, 0);
+    //int is_leaf = !CHILD_EXISTS(node, 0);
+    int is_leaf = 1;
+    for (int i = 0; i < 8; i++) {
+        if (CHILD_EXISTS(node, i)) {
+            is_leaf = 0;
+            break;
+        }
+    }
 
     if (is_leaf) {
         if (node->state == VOXEL_OCCUPIED) {
-            buffers[*tracking_idx] = node->min_bounds;
+            //buffers[*tracking_idx] = node->min_bounds;
+            
+            buffers[*tracking_idx].x = (node->min_bounds.x + node->max_bounds.x) * 0.5f;
+            buffers[*tracking_idx].y = (node->min_bounds.y + node->max_bounds.y) * 0.5f;
+            buffers[*tracking_idx].z = (node->min_bounds.z + node->max_bounds.z) * 0.5f;
+
             (*tracking_idx)++;
         }
         return;

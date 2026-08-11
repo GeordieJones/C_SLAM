@@ -5,6 +5,19 @@
 #################################################################
 
 
+
+in order to run from camera must run:
+sudo apt update
+sudo apt install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+
+
+and to run needs:
+ffmpeg -f v4l2 -input_format mjpeg -video_size 640x480 -i /dev/video0 -vf scale=160:120 -f rawvideo -pix_fmt rgb24 - | ./run_slam
+
+
+
+
+
 ------------------------DETECTOR BRIDGE--------------------------
 
 Notes: Translates between raw visual tracking streams from the SLAM

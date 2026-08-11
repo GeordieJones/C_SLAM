@@ -35,7 +35,7 @@ void Dataset_shuffle(Dataset* self); // use an array of indexs to shuffle instea
 void Dataset_set_batch(Dataset*self, Dataset* batch, int batch_idx, int batch_size);
 
 
-int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Dataset* dest);
+int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Dataset* dest, int verbose);
 
 //must free the out_train.row_indexs and out_val.row_indexs before the master Dataset
 void Dataset_split(Dataset* self, float train_ratio, Dataset* out_train, Dataset* out_val);

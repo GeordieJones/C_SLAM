@@ -48,6 +48,7 @@ void __attribute__((__no_instrument_function__)) timer_write_frame_json(uint32_t
     
     // Manage trailing comma cleanly
     long current_pos = ftell(g_json_file);
+    (void)current_pos;
     fflush(g_json_file);
     fprintf(g_json_file, "  },\n"); 
 }
