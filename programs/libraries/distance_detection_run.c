@@ -37,17 +37,17 @@ int main(int argc, char* argv[]) {
     config.initial_objects = 100;         // Starting tracking capacity array limit
     
     // Set standard sensor resolution bounds and optical configurations
-    config.intrinsics.fx = 518.0f;
-    config.intrinsics.fy = 519.0f;
-    config.intrinsics.cx = 320.0f;
-    config.intrinsics.cy = 240.0f;
-    config.intrinsics.width = 120;
-    config.intrinsics.height = 160;
+    config.intrinsics.fx = 125.0f;
+    config.intrinsics.fy = 125.0f;
+    config.intrinsics.cx = 80.0f;
+    config.intrinsics.cy = 60.0f;
+    config.intrinsics.width = 160;
+    config.intrinsics.height = 120;
 
     config.dt = 0.033f;                     // ~30 FPS tracking updates delta gap
     config.min_iou_thresh = 0.35f;         // Overlap target baseline parameter for label matching
     config.frame_count_initialization = 10; // Frames to skip / baseline check frames
-    config.dist_thresh = 0.25f;            // Clustering distance threshold (meters)
+    config.dist_thresh = 0.05f;            // Clustering distance threshold (meters)
 
     config.running = 1;                     // Streaming state switch variable
     config.sg_tracking_threshold = 0.05f; 
@@ -72,6 +72,7 @@ int main(int argc, char* argv[]) {
             .pool_size = 2
         };
     config.params = params;
+    config.max_frames = 100;
          
     // 2. Parse Terminal Operational Mode Arguments
     if (argc > 1) {

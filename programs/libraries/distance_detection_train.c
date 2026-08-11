@@ -2,20 +2,29 @@
 #include <stdio.h>
 
 
-
-
 int main(void) {
+
+    int verbose_in = 0;
 
     printf("------------running distance_detection_train.c ----------------\n");
 
-    
-    int hidden_layers = 5;
-    LayerType hidden_topology[] = {LAYER_CONVOLUTION, LAYER_POOLING, LAYER_CONVOLUTION, LAYER_POOLING, LAYER_DENSE};
-    int hidden_dimensions[]     = {16, 16, 32, 32, 128}; // 16 channels for Conv/Pool, 128 nodes for Dense
+    int hidden_layers = 6;
+    LayerType hidden_topology[] = {
+        LAYER_CONVOLUTION, // 120x160 -> 16 channels
+        LAYER_POOLING,     // 120x160 -> 60x80
+        LAYER_CONVOLUTION, // 60x80   -> 32 channels
+        LAYER_POOLING,     // 60x80   -> 30x40
+        LAYER_UPSAMPLE,    // 30x40   -> 60x80 (Brings spatial detail back up)
+        LAYER_UPSAMPLE     // 60x80   -> 120x160
+    };
 
-    // -------------------------------------------------------------------------
-    // 2. RUN #1: NYU Depth Asset Loop
-    // -------------------------------------------------------------------------
+    int hidden_dimensions[] = {16, 16, 32, 32, 32, 32};
+
+    int input_h = 120;
+    int input_w = 160;
+    int total_output_dim = input_h * input_w;
+
+
     Training_config nyu_config = {
         .dataset_path = "../../Python_files/filtered_data/nyu_training_set.bin",
         .model_save_path = "models/nyu_distance_model.nn",
@@ -26,7 +35,7 @@ int main(void) {
         .params = {
             .learning_rate = 0.001f,
             .batch_size = 32,
-            .max_epochs = 1,
+            .max_epochs = 4,
             .early_stop = 5,
             .early_stop_delta = 0.005f,
             .losstype = LOSS_MSE, // Distance/regression mapping uses Mean Squared Error
@@ -37,7 +46,7 @@ int main(void) {
             .input_height = 120, 
             .input_width = 160,
             .stride = 1,
-            .padding = 1,
+            .padding = 0,
             .pool_size = 2
         },
 
@@ -47,15 +56,17 @@ int main(void) {
         .hidden_dims = hidden_dimensions,
         .hidden_act = ACTIVATION_RELU,
 
-        .output_dim = 1,             // Regressing a single depth/distance value per spatial point
-        .output_type = LAYER_DENSE,
+        .output_dim = 1,//total_output_dim,//nyu_config.params.input_height * nyu_config.params.input_width, // 120 * 160 = 19200             // Regressing a single depth/distance value per spatial point
+        .output_type = LAYER_CONVOLUTION,
         .output_act = ACTIVATION_NONE, // No bounding clamp for true regression distance calculations
 
-        .kernel_size = 3,
-        .output_channels = 16
+        .kernel_size = 1,//conv = 1 dense =3
+        .output_channels = 1, //conv =1 dense =16
+        
+        .verbose = verbose_in
     };
 
-    printf("\n[EXECUTION] Launching Pipeline Iteration on NYU Depth Dataset...\n");
+    if(verbose_in) printf("\n[EXECUTION] Launching Pipeline Iteration on NYU Depth Dataset...\n");
     if (!make_and_run_training(&nyu_config)) {
         fprintf(stderr, "[ERROR] Pipeline sequence failed on NYU Depth training block.\n");
     }

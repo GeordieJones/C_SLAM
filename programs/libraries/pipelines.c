@@ -2,6 +2,8 @@
 
 #include "../../metrics/libraries/profiler.h"
 #include "../../metrics/libraries/timer.h"
+#include "../../metrics/libraries/image_handler.h"
+
 #include "../../neural_network/libraries/dataset.h"
 
 #include "../../computer_vision/libraries/image_decoders.h"
@@ -20,29 +22,35 @@
 
 
 
+static Tensor* convert_raw_rgb_to_grayscale_tensor(unsigned char* raw_rgb, int src_width, int src_height) {
+    // 1. Force the tensor to be exactly the 120x160 size your NN expects
+    int target_height = 120;
+    int target_width = 160;
+    int shape[4] = {1, 1, target_height, target_width};
 
-
-
-static Tensor* convert_raw_rgb_to_grayscale_tensor(unsigned char* raw_rgb, int width, int height) {
-    // Both datasets preprocess down to a single channel (grayscale)
-    int shape[4] = {1, 1, height, width}; 
     Tensor* t = Tensor_make(4, shape);
     if (!t) return NULL;
 
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            // Indexing into linear interleaved RGB input byte array (R, G, B, R, G, B...)
-            int raw_idx = (y * width + x) * 3;
-            
-            // Destination offset into flat tensor data array
-            int out_idx = y * width + x;
+    // 2. Loop through the tiny 120x160 target space
+    for (int y = 0; y < target_height; y++) {
+        for (int x = 0; x < target_width; x++) {
+
+            // 3. Map target pixels backward to find closest source pixel coordinates
+            int src_x = (x * src_width) / target_width;
+            int src_y = (y * src_height) / target_height;
+
+            // Index into the native resolution input data stream
+            int raw_idx = (src_y * src_width + src_x) * 3;
+
+            // Destination offset into flat tensor data array (now safely inside 0 to 19199)
+            int out_idx = y * target_width + x;
 
             float r = (float)raw_rgb[raw_idx + 0];
             float g = (float)raw_rgb[raw_idx + 1];
-            float b = (float)raw_rgb[raw_idx + 2]; // Assumes raw_rgb is in RGB order
+            float b = (float)raw_rgb[raw_idx + 2];
 
-            // Apply exact 0.299R + 0.589G + 0.114B formula normalized to [0.0, 1.0]
-            t->data[out_idx] = (0.299f * r + 0.589f * g + 0.114f * b) / 255.0f;
+            // Apply formula normalized to [0.0, 1.0]
+            t->data[out_idx] = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
         }
     }
     return t;
@@ -58,19 +66,12 @@ static Tensor* convert_raw_rgb_to_grayscale_tensor(unsigned char* raw_rgb, int w
 
 
 
-
 int make_and_run_training(const Training_config* config) {
-    printf("ORCHESTRATOR: Initializing Pipeline Configuration Execution Graph...\n");
+    int verbose = config->verbose; 
 
-    /*if (config->metrics_csv_path) {
-        if (!profiler_init(config->metrics_csv_path)) {
-            fprintf(stderr, "ERROR: Failed to initialize profiler CSV output file at: %s\n", config->metrics_csv_path);
-            return 0;
-        }
-    }
+    if (verbose) printf("ORCHESTRATOR: Initializing Pipeline Configuration Execution Graph...\n");
 
-    profiler_clear_frame();*/
-
+    /*
     if (config->metrics_json_path) { 
         if (!timer_init(config->metrics_json_path)) {
             fprintf(stderr, "ERROR: Failed to initialize timer JSON output file at: %s\n", config->metrics_json_path);
@@ -79,14 +80,13 @@ int make_and_run_training(const Training_config* config) {
     }
 
     timer_clear_frame();
-
-    
+    */
 
     FILE* header_file = fopen(config->dataset_path, "rb");
     if (!header_file) {
         fprintf(stderr, "ERROR: Failed to access dataset at location: %s\n", config->dataset_path);
         //profiler_shutdown();
-        timer_shutdown();
+        //timer_shutdown();
         return 0;
     }
 
@@ -99,52 +99,67 @@ int make_and_run_training(const Training_config* config) {
     if (fread(&width, sizeof(uint32_t), 1, header_file)) {}
     (void)fclose(header_file);
 
+    if(verbose) printf("[RUN_TRAINING] magic: %u | num_samples: %u | channels: %u | height: %u | width: %u\n", magic, num_samples, channels, height, width);
+
     num_samples = flip_endian(num_samples); 
 
+    if(verbose) printf("[RUN_TRAINING] num samples after flip endian: %u\n", num_samples);
+
     
+    if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK MAKE\n");
     Network* net = Network_make();
     if (!net) {
         fprintf(stderr, "[FATAL ERROR] Graph network footprint allocator failure.\n");
         //profiler_shutdown();
-        timer_shutdown();
+        //timer_shutdown();
         return 0;
     }
 
     int current_height = config->params.input_height;
+    if(verbose) printf("[RUN_TRAINING] current height: %d\n", current_height);
     int current_width = config->params.input_width;
+    if(verbose) printf("[RUN_TRAINING] current_width: %d\n", current_width);
     int current_input_size = config->input_dim;
+    if(verbose) printf("[RUN_TRAINING] current_input_size: %d\n", current_input_size);
 
     int registration_failed = 0;
+
+    if(verbose) printf("[RUN_TRAINING] config->hidden_layer_count: %d\n",config->hidden_layer_count);
     
     for (int i = 0; i < config->hidden_layer_count; i++) {
         Layer* new_layer = NULL;
         LayerType current_type = config->hidden_types[i];
 
         int initial_layers_count = net->num_layers;
+        if(verbose) printf("[RUN_TRAINING] initial_layers_count: %d\n", initial_layers_count);
 
-        printf("[DEBUG] Layer %d: Type=%d | Input Channels/Nodes=%d | Image Spatial Size=%dx%d\n", i, current_type, current_input_size, current_height, current_width);
+        if(verbose) printf("[RUN_TRAINING] Layer %d: Type=%d | Input Channels/Nodes=%d | Image Spatial Size=%dx%d\n", i, current_type, current_input_size, current_height, current_width);
 
 
         switch (current_type) {
             case LAYER_DENSE: {
-                /*
-                new_layer = Layer_make_dense(current_input_size, config->hidden_dims[i], config->hidden_act);
-                Network_add_dense(net, new_layer);
-                current_input_size = config->hidden_dims[i]; 
-                break;*/
                 if (current_height > 1 && current_width > 1) {
-                    current_input_size = current_input_size * current_height * current_width;
+                    int flat_features = current_input_size * current_height * current_width;
+
+                    if(verbose) printf("[RUN_TRAINING] Flattening 4D Tensor [%d, %d, %d] into 1D Vector Vector Size: %d\n",
+                           current_input_size, current_height, current_width, flat_features);
+
+                    current_input_size = flat_features;
                     current_height = 1; // Reset spatial footprints since it's now flat
                     current_width = 1;
                 }
 
-                new_layer = Layer_make_dense(current_input_size, config->hidden_dims[i], config->hidden_act);
-                Network_add_dense(net, new_layer);
+                if(verbose) printf("[RUN_TRAINING] ENTERING LAYER MAKE DENSE\n");
+                new_layer = Layer_make_dense(current_input_size, config->hidden_dims[i], config->hidden_act, verbose);
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD DENSE\n");
+                Network_add_dense(net, new_layer, verbose);
                 current_input_size = config->hidden_dims[i];
+                if(verbose) printf("[RUN_TRAINING] current_input_size: {current_input_size}\n");
                 break;
             }
             case LAYER_CONVOLUTION: {
                 // For conv layers, current_input_size acts as in_channels, hidden_dims[i] acts as 'out_channels'
+                if(verbose) printf("[RUN_TRAINING] ENTERING LAYER MAKE CONVOLUTION\n");
                 new_layer = Layer_make_convolution(
                     current_input_size, 
                     config->hidden_dims[i], 
@@ -153,13 +168,15 @@ int make_and_run_training(const Training_config* config) {
                     config->kernel_size, 
                     config->params.stride, 
                     config->params.padding, 
-                    config->hidden_act
+                    config->hidden_act,
+                    verbose
                 );
 
                 int next_height = (current_height - config->kernel_size + 2 * config->params.padding) / config->params.stride + 1;
                 int next_width  = (current_width  - config->kernel_size + 2 * config->params.padding) / config->params.stride + 1;
 
-                Network_add_convolution(net, new_layer, next_height, next_width);
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD CONVOLUTION\n");
+                Network_add_convolution(net, new_layer, next_height, next_width, verbose);
 
                 current_height = next_height;
                 current_width  = next_width;
@@ -167,24 +184,34 @@ int make_and_run_training(const Training_config* config) {
                 break;
             }
             case LAYER_POOLING: {
+                int actual_pool_stride = 2;//config->params.pool_size;
+                if(verbose) printf("[RUN_TRAINING] ENTERING LAYER MAKE POOLING\n");
                 new_layer = Layer_make_pooling(
                     current_input_size, 
                     current_height, 
                     current_width, 
                     config->params.pool_size, 
-                    config->params.stride
+                    actual_pool_stride,
+                    verbose
                 );
-                Network_add_pooling(net, new_layer);
-                current_height = (current_height - config->params.pool_size) / config->params.stride + 1;
-                current_width  = (current_width  - config->params.pool_size) / config->params.stride + 1;
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD POOLING\n");
+                Network_add_pooling(net, new_layer, verbose);
+                current_height = (current_height - config->params.pool_size) /  actual_pool_stride + 1;
+                current_width  = (current_width  - config->params.pool_size) /  actual_pool_stride + 1;
                 break;
             }
             
             case LAYER_ADD:
-                Network_add_addition(net, 0); // Defaults to a skip branch layout
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD ADDITION\n");
+                Network_add_addition(net, 0, verbose); // Defaults to a skip branch layout
                 break;
             case LAYER_UPSAMPLE:
-                Network_add_upsample(net, 2); // Standard scaling factor
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK UPSAMPLE\n");
+                Network_add_upsample(net, 2, verbose); // Standard scaling factor
+                current_height *= 2; 
+                current_width  *= 2;
+                
+                current_input_size = config->hidden_dims[i]; 
                 break;
             default:
                 fprintf(stderr, "[WARNING] Unknown hidden layer type specified at index %d\n", i);
@@ -193,27 +220,35 @@ int make_and_run_training(const Training_config* config) {
 
         if (current_type != LAYER_ADD && current_type != LAYER_UPSAMPLE) {
             if (new_layer == NULL || net->num_layers == initial_layers_count) {
+                if(verbose) printf("[RUN_TRAINING] went into current type is not layer add and not layer upsample \n");
                 registration_failed = 1;
                 break;
             }
         }
     }
 
+    if(verbose) printf("[RUN_TRAINING] end of hidden layer loop\n");
+
     if (registration_failed) {
         fprintf(stderr, "[FATAL ERROR] Architecture validation failed during graph deployment. Aborting execution.\n");
+        if(verbose) printf("[RUN_TRAINING] ENTERING Network free\n"); 
         Network_free(net);
         //profiler_shutdown();
-        timer_shutdown();
+        //timer_shutdown();
         return 0;
     }
 
     Layer* output_layer = NULL;
+    if(verbose) printf("[RUN_TRAINING] layer output: %d\n", config->output_type);//might not work
     switch (config->output_type) {
         case LAYER_DENSE:
-            output_layer = Layer_make_dense(current_input_size, config->output_dim, config->output_act);
-            Network_add_dense(net, output_layer);
+            if(verbose) printf("[RUN_TRAINING] ENTERING LAYER MAKE DENSE\n"); 
+            output_layer = Layer_make_dense(current_input_size, config->output_dim, config->output_act, verbose);
+            if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD DENSE\n"); 
+            Network_add_dense(net, output_layer, verbose);
             break;
         case LAYER_CONVOLUTION:
+            if(verbose) printf("[RUN_TRAINING] ENTERING LAYER MAKE CONVOLUTION\n");
             output_layer = Layer_make_convolution(
                 current_input_size, 
                 config->output_dim, 
@@ -222,30 +257,31 @@ int make_and_run_training(const Training_config* config) {
                 config->kernel_size, 
                 config->params.stride, 
                 config->params.padding, 
-                config->output_act
+                config->output_act,
+                verbose
             );
             
             int final_height = (current_height - config->kernel_size + 2 * config->params.padding) / config->params.stride + 1;
             int final_width  = (current_width  - config->kernel_size + 2 * config->params.padding) / config->params.stride + 1;
-            
-            Network_add_convolution(net, output_layer, final_height, final_width);
+            if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK_ADD_CONVOLUTION\n");
+            Network_add_convolution(net, output_layer, final_height, final_width, verbose);
             break;
         default:
             fprintf(stderr, "ERROR: Invalid or unsupported output layer type specified.\n");
             Network_free(net);
             //profiler_shutdown();
-            timer_shutdown();
+            //timer_shutdown();
             return 0;
     }
     
 
     
-    printf("NETWORK: Architecture compiled successfully. Node Layers: %d\n", net->num_layers);
+    if(verbose) printf("[RUN_TRAINING] Architecture compiled successfully. Node Layers: %d\n", net->num_layers);
 
     Hyperparameters runtime_params = config->params;
     runtime_params.save_location = config->model_save_path;
 
-    printf("TRAIN: Launching localized streaming data optimization loop...\n");
+    if(verbose) printf("[RUN_TRAINING] Launching Trainer call\n");
     
     Progress operational_state = {
         .current_epoch = 0,
@@ -253,18 +289,18 @@ int make_and_run_training(const Training_config* config) {
         .unchanged_counter = 0
     };
 
-    Trainer_train(net, config->dataset_path, &runtime_params, &operational_state, (int)num_samples);
+    Trainer_train(net, config->dataset_path, &runtime_params, &operational_state, (int)num_samples, verbose);
 
     /*
     profiler_write_frame_csv();
     profiler_shutdown();*/
 
-    timer_write_frame_json(0);
-    timer_shutdown();
+    //timer_write_frame_json(0);
+    //timer_shutdown();
 
 
     Network_free(net);
-    printf("COMPLETED Pipeline execution context terminated cleanly.\n");
+    if(verbose) printf("[RUN_TRAINING] COMPLETED Pipeline execution context terminated cleanly.\n");
 
     return 1;
 
@@ -273,173 +309,9 @@ int make_and_run_training(const Training_config* config) {
 
 
 
-
-/*
-
 int run_slam_pipeline(const Slam_pipeline* config){
 
-    if(config->operational_mode == 2 && !config->generated_dataset_path){
-        fprintf(stderr, "ERROR: generated dataset path not found");
-        return 0;
-    }
-
-    //initialize cameraIntrinsics, currentpose, octree_system, scenegraph, and autolabeler
-    Transform3D current_pose = make_transform_identity();//initilize later after stable set up
-    Octree_system_init(config->max_octree_nodes);
-    
-
-    //TEMP NEED TO FIND WHAT PROPER INITIAL VALUES ARE--------------------------
-    Point3D scene_min = { -10.0f, -10.0f, -10.0f };
-    Point3D scene_max = {  10.0f,  10.0f,  10.0f };
-
-    OctreeNode* root_node = Octree_make_node(scene_min, scene_max);
-
-
-    SceneGraph* tracker = SceneGraph_make(config->initial_objects);
-    AutoLabeler* labeler = (config->operational_mode > 1) ? AutoLabeler_make(config->min_iou_thresh) : NULL;
-
-    //initialize varible frame_count
-    long int frame_count = 0; 
-    float dt = config->dt;
-
-    //load the model
-    Network* model = Network_make();
-    Trainer_load_model(model, (Hyperparameters*)&(config->params), NULL);//its in trainer 
-    if (!model) {
-        fprintf(stderr, "ERROR: Neural network model failed to load from %s\n", config->model_path);
-        return 0;
-    }
-
-    int frame_byte_size = config->intrinsics.width * config->intrinsics.height * 3;
-    unsigned char* raw_frame_buffer = (unsigned char*)malloc(frame_byte_size);
-
-    while(config->running){ //the idea of this is to have a way to toggel running on and off with a button or the terminal
-
-        size_t bytes_read = fread(raw_frame_buffer, 1, frame_byte_size, stdin);
-        if (bytes_read < (size_t)frame_byte_size) {
-            // End of stream pipeline reached or interrupted
-            break;
-        }
-
-        frame_count++;
-
-        // if frame_count < frame_count_initialization run network on the full image to get baseline this should help to get a steady initialization
-        if(frame_count < config->frame_count_initialization){
-            continue;
-        }
-
-        Tensor* input_frame = convert_raw_rgb_to_grayscale_tensor(raw_frame_buffer, config->intrinsics.width, config->intrinsics.height);
-        if (!input_frame) continue;
-
-
-        Tensor* depth_map = Network_forward(model, input_frame);
-
-        //slam math
-        int valid_points = 0;
-        Point3D* local_points = project_depth_to_3d(depth_map, &(config->intrinsics), &valid_points);
-
-        Point3D camera_origin = { current_pose.m[0][3], current_pose.m[1][3], current_pose.m[2][3] };
-        
-        / *
-         * need to use these two functions to update position
-         *Triangulates a single 3D point from corresponding pixel points 
-Point3D triangulate_point(float u1, float v1, float u2, float v2, const Transform3D* T1_to_2, const CameraIntrinsics* K);
-        *Point3D transform_identity_3D(const Transform3D* T, const Point3D* p);
-        * /
-        
-        //initilize octree system for this room or area
-        for(int i = 0; i < valid_points; i++){
-            Point3D world_pt = transform_identity_3D(&current_pose, &local_points[i]);
-            Octree_insert_ray(root_node, &camera_origin, &world_pt);
-        }
-
-        uint32_t cluster_count = 0;
-        TrackedObject* detected_shapes = SceneGraph_extract_clusters_from_octree(root_node, &cluster_count, config->dist_thresh);
-
-        //if objects moved update there positions and movablitiy scores as well as looking at objects in there path
-        
-        //scene_graph update_tracking
-        SceneGraph_update_tracking(tracker, detected_shapes, (int)cluster_count, current_pose, config->sg_tracking_threshold);
-
-        SceneGraph_propagate_contacts(tracker, root_node, dt);
-
-        //switch statement to see if you want to continue, train, or save
-        switch(config->operational_mode){
-            case 1:
-                break;
-            case 2://just saving the data
-                if (labeler) {
-                    // Extract local 2D bounds from image decoders step
-                    int box_count = 0;
-                    int classes = 10;
-
-                    BoundingBox2D* current_boxes = Image_tensor_to_bounding_boxes(input_frame, 0.5f, &box_count, classes); 
-                    
-                    int out_filter_count = 0;
-                    // Filter overlaps using non-max suppression
-                    Image_nonmax_suppression(current_boxes, box_count, config->min_iou_thresh, &out_filter_count);
-
-                    // Push present image parameters down the circular buffer timeline sequence
-                    AutoLabeler_push_keyframe(labeler, input_frame, depth_map, current_pose, current_boxes, box_count);
-                    
-                    // Export causal autoregressive sequences to disk
-                    AutoLabeler_export_causal_scene_dataset(labeler, tracker, config->intrinsics, config->generated_dataset_path);
-                    
-                    free(current_boxes);
-                }
-                break;
-            case 3://same as above but for online learning
-                if (labeler) {
-                    //THESE PROBABLY NEED ACTUAL VALUES
-                    int box_count = 0;
-                    int classes = 10;
-                    BoundingBox2D* current_boxes = Image_tensor_to_bounding_boxes(depth_map, 0.5f, &box_count, classes);
-
-                    AutoLabeler_push_keyframe(labeler, input_frame, depth_map, current_pose, current_boxes, box_count);
-                    
-                    // Backpropagate stable multi-object matrices down the timeline
-                    AutoLabeler_backpropagate_labels(labeler, tracker, config->intrinsics);
-                    
-                    // Later need to call training updates inline using generated pseudo targets here
-                    free(current_boxes);
-                }
-                break;
-
-            default:
-                break;
-
-        }
-        
-
-
-        Tensor_free(input_frame);
-        Tensor_free(depth_map);
-        free(local_points);
-        if (detected_shapes) free(detected_shapes);
-
-    }
-
-    // shutdown export and free everything;
-    PointCloud* final_cloud = PointCloud_make(1000);
-    if (final_cloud) {
-        int max_capacity = 1000;
-        Octree_get_occupied_leaves(root_node, final_cloud->points, max_capacity);
-        PointCloud_export_ply(final_cloud, config->point_cloud_path);
-        PointCloud_free(final_cloud);
-    }
-
-    if (labeler) AutoLabeler_free(labeler);
-    SceneGraph_free(tracker);
-    free(raw_frame_buffer);
-    Octree_free(root_node);
-    return 1;
-
-}
-
-*/
-
-
-int run_slam_pipeline(const Slam_pipeline* config){
+    int verbose = config->verbose;
 
     printf("[PIPELINE] Entering run_slam_pipeline...\n");
 
@@ -453,8 +325,8 @@ int run_slam_pipeline(const Slam_pipeline* config){
     Transform3D current_pose = make_transform_identity();
     Octree_system_init(config->max_octree_nodes);
     
-    Point3D scene_min = { -10.0f, -10.0f, -10.0f };
-    Point3D scene_max = {  10.0f,  10.0f,  10.0f };
+    Point3D scene_min = { -3.0f, -3.0f, 0.0f };
+    Point3D scene_max = {  3.0f,  3.0f, -10.0f };
 
     OctreeNode* root_node = Octree_make_node(scene_min, scene_max);
     printf("[PIPELINE] Voxel Octree system root node created successfully.\n");
@@ -480,7 +352,7 @@ int run_slam_pipeline(const Slam_pipeline* config){
     unsigned char* raw_frame_buffer = (unsigned char*)malloc(frame_byte_size);
     printf("[PIPELINE] Frame buffer allocated (%d bytes). Entering streaming loop...\n", frame_byte_size);
 
-    while(config->running){ 
+    while(config->running && frame_count < config->max_frames){ 
         
         // This print will help us see if the program is hanging right here waiting for stdin bytes!
         printf("[LOOP] Frame %ld: Waiting to read %d bytes from stdin stream...\n", frame_count + 1, frame_byte_size);
@@ -495,10 +367,14 @@ int run_slam_pipeline(const Slam_pipeline* config){
         frame_count++;
         printf("[LOOP] Frame %ld: Bytes read successfully. Frame processing started.\n", frame_count);
 
-        if(frame_count < config->frame_count_initialization){
+    if(frame_count < config->frame_count_initialization){
             printf("[LOOP] Frame %ld: Base-skipping initialization sync step.\n", frame_count);
             continue;
         }
+
+        char frame_prefix[64];
+        snprintf(frame_prefix, sizeof(frame_prefix), "consol_out/frame_%04ld", frame_count);
+        Diagnostic_dump_raw_rgb(frame_prefix, raw_frame_buffer, config->intrinsics.width, config->intrinsics.height);
 
         printf("[LOOP] Frame %ld: Converting raw RGB to Grayscale tensor...\n", frame_count);
         Tensor* input_frame = convert_raw_rgb_to_grayscale_tensor(raw_frame_buffer, config->intrinsics.width, config->intrinsics.height);
@@ -508,12 +384,14 @@ int run_slam_pipeline(const Slam_pipeline* config){
         }
 
 
+
+        
+
         printf("[LOOP] Frame %ld: Running Network forward inference pass...\n", frame_count);
 
         
-        Tensor* depth_map = Network_forward(model, input_frame);
-
-
+        Tensor* depth_map = Network_forward(model, input_frame, verbose);
+      
         // === ADD THIS DIAGNOSTIC PRINT ===
         printf("[DEBUG] depth_map pointer: %p\n", (void*)depth_map);
         if (depth_map) {
@@ -526,8 +404,31 @@ int run_slam_pipeline(const Slam_pipeline* config){
             }
         }
         // =================================
+        
+        // === FIX BLOCK START: Check for invalid tensor channel bounds ===
+        if (!depth_map || depth_map->ndim < 2 || depth_map->shape[1] == 0) {
+            fprintf(stderr, "[WARNING] Frame %ld: Neural network returned an invalid depth tensor channel. Skipping raycast.\n", frame_count);
+            Tensor_free(input_frame);
+            continue;
+        }
+        // === FIX BLOCK END ===
 
 
+        printf("[DEBUG] depth_map pointer: %p\n", (void*)depth_map);
+        if (depth_map) {
+            // --- FIX: Force clean output tracking metrics ---
+            /*depth_map->ndim = 4;
+            depth_map->shape[0] = 1;
+            depth_map->shape[1] = 1;
+            depth_map->shape[2] = 120;
+            depth_map->shape[3] = 160;*/
+
+            printf("[DEBUG] depth_map shape: [%d, %d, %d, %d]\n",
+                   depth_map->shape[0], depth_map->shape[1],
+                   depth_map->shape[2], depth_map->shape[3]);
+        }
+
+        Diagnostic_dump_depth(frame_prefix, input_frame, depth_map);
 
 
         printf("[LOOP] Frame %ld: Projecting depth array maps to 3D space...\n", frame_count);
@@ -560,15 +461,20 @@ int run_slam_pipeline(const Slam_pipeline* config){
         // ==========================================
         
         printf("[LOOP] Frame %ld: Raycasting points into Voxel Octree map hierarchy...\n", frame_count);
+
+        int is_initializing = (frame_count < (config->frame_count_initialization + 5)) ? 1 : 0;
+
         for(int i = 0; i < valid_points; i++){
             Point3D world_pt = transform_identity_3D(&current_pose, &local_points[i]);
-            Octree_insert_ray(root_node, &camera_origin, &world_pt);
+            Octree_insert_ray(root_node, &camera_origin, &world_pt, is_initializing);
         }
 
         printf("[LOOP] Frame %ld: Extracting structural tracking clusters from octree...\n", frame_count);
         uint32_t cluster_count = 0;
-        TrackedObject* detected_shapes = SceneGraph_extract_clusters_from_octree(root_node, &cluster_count, config->dist_thresh);
+        TrackedObject* detected_shapes = SceneGraph_extract_clusters_from_octree(root_node, &cluster_count, config->dist_thresh, current_pose);
         printf("[LOOP] Frame %ld: Clusters extracted -> Total Found: %u\n", frame_count, cluster_count);
+
+        Diagnostic_dump_tracking(frame_prefix, detected_shapes, cluster_count);
         
         printf("[LOOP] Frame %ld: Updating SceneGraph tracking matrices...\n", frame_count);
         SceneGraph_update_tracking(tracker, detected_shapes, (int)cluster_count, current_pose, config->sg_tracking_threshold);
@@ -633,7 +539,9 @@ int run_slam_pipeline(const Slam_pipeline* config){
         
         // Make sure your point cloud structure tracks the exact vertex count found
         final_cloud->count = actual_points; 
-        
+       
+        PointCloud_voxel_downsample(final_cloud, 0.05f);
+
         PointCloud_export_ply(final_cloud, config->point_cloud_path);
         PointCloud_free(final_cloud);
     }

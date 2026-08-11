@@ -1,62 +1,53 @@
 CC = gcc
-
-# Optimization flags and include headers search paths
-# ADDED: -finstrument-functions to instrument the pipeline + metrics include path
+# Added -finstrument-functions so GCC injects entry/exit hooks for your function tree
 CFLAGS = -O3 -Wall -Wextra -finstrument-functions \
          -I. \
-         -I../../neural_network/libraries \
-         -I../../computer_vision/libraries \
-         -I../../metrics/libraries
+         -I../../metrics/libraries \
+         -I../../neural_network/libraries
 
 CFLAGS += -g -O2
+
 CFLAGS += -no-pie
 
-# Linker flags including Math library and structural FFmpeg codec suites
-LDFLAGS = -lm -lavcodec -lavformat -lavutil -lswscale
+LDFLAGS = -lm
 
-# Core Computer Vision components requested from the CV repository
-SRC_CV = ../../computer_vision/libraries/auto_labeler.c \
-         ../../computer_vision/libraries/image_decoders.c \
-         ../../computer_vision/libraries/raycasting.c \
-         ../../computer_vision/libraries/scene_graph.c \
-         ../../computer_vision/libraries/slam_math.c \
-         ../../computer_vision/libraries/point_cloud.c
+# Consolidated list of all required source dependencies
+SRC_COMMON = distance_detection_train.c \
+      pipelines.c \
+      ../../neural_network/libraries/trainer.c \
+      ../../neural_network/libraries/layer.c \
+      ../../neural_network/libraries/network.c \
+      ../../neural_network/libraries/dataset.c \
+      ../../neural_network/libraries/tensor.c \
+	  ../../neural_network/libraries/activation.c\
+	  ../../computer_vision/libraries/raycasting.c \
+      ../../computer_vision/libraries/scene_graph.c \
+      ../../computer_vision/libraries/auto_labeler.c \
+      ../../computer_vision/libraries/slam_math.c \
+      ../../computer_vision/libraries/point_cloud.c \
+      ../../computer_vision/libraries/image_decoders.c\
+	  ../../metrics/libraries/image_handler.c
 
-# Core Neural Network layers
-SRC_NN = ../../neural_network/libraries/trainer.c \
-         ../../neural_network/libraries/layer.c \
-         ../../neural_network/libraries/network.c \
-         ../../neural_network/libraries/dataset.c \
-         ../../neural_network/libraries/tensor.c \
-         ../../neural_network/libraries/activation.c
+	  
+      #../../metrics/libraries/profiler.c \
 
-# Your execution engine files
-SRC_PIPELINE = distance_detection_run.c pipelines.c
 
-# Consolidated dependency list containing all actual implementation files
-SRC_COMMON = $(SRC_PIPELINE) $(SRC_CV) $(SRC_NN)
-
-TARGET = run_slam
+TARGET = train_distance
 
 all: $(TARGET)
 
+#$(TARGET): $(SRC)
+	#$(CC) $(CFLAGS) $(SRC) $(LDFLAGS) -o $(TARGET)
+
 $(TARGET): $(SRC_COMMON) ../../metrics/libraries/timer.c
-	# 1. Compile the timer explicitly WITHOUT self-instrumentation hooks
+	# 1. Compile the profiler explicitly WITHOUT self-instrumentation
+	#$(CC) $(CFLAGS) -fno-instrument-functions -c ../../metrics/libraries/profiler.c -o profiler.o
 	$(CC) $(CFLAGS) -fno-instrument-functions -c ../../metrics/libraries/timer.c -o timer.o
-	
-	# 2. Compile everything else WITH instrumentation and link against timer.o + FFmpeg
+	# 2. Compile everything else WITH instrumentation and link together
+	#$(CC) $(CFLAGS) $(SRC_COMMON) profiler.o $(LDFLAGS) -o $(TARGET)
 	$(CC) $(CFLAGS) $(SRC_COMMON) timer.o $(LDFLAGS) -o $(TARGET)
 
+
+
 clean:
-	rm -f $(TARGET) *.o
-
-
-
-
-
-
-
-
-
-# this needs to be run instead of ./run_slam
-# ffmpeg -i your_video.mp4 -f rawvideo -pix_fmt rgb24 -s 640x480 - | ./run_slam
+	rm -f $(TARGET)

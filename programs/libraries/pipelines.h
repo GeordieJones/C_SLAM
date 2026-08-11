@@ -36,6 +36,8 @@ typedef struct{
     int kernel_size;
     int output_channels;
 
+    int verbose;
+
 }Training_config;
 
 
@@ -58,7 +60,10 @@ typedef struct{
     float dist_thresh;
     float sg_tracking_threshold;
 
-    int running;    
+    int running;   
+    long int max_frames;
+
+    int verbose;
 
 }Slam_pipeline;
 

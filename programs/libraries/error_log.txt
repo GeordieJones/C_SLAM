@@ -1,0 +1,22 @@
+# 1. Compile the profiler explicitly WITHOUT self-instrumentation
+#gcc -O3 -Wall -Wextra -finstrument-functions -I. -I../../metrics/libraries -I../../neural_network/libraries -g -O2 -no-pie -fno-instrument-functions -c ../../metrics/libraries/profiler.c -o profiler.o
+gcc -O3 -Wall -Wextra -finstrument-functions -I. -I../../metrics/libraries -I../../neural_network/libraries -g -O2 -no-pie -fno-instrument-functions -c ../../metrics/libraries/timer.c -o timer.o
+../../metrics/libraries/timer.c: In function ‘__cyg_profile_func_enter’:
+../../metrics/libraries/timer.c:79:81: warning: unused parameter ‘this_fn’ [-Wunused-parameter]
+   79 | void __attribute__((__no_instrument_function__)) __cyg_profile_func_enter(void *this_fn, void *call_site) {
+      |                                                                           ~~~~~~^~~~~~~
+# 2. Compile everything else WITH instrumentation and link together
+#gcc -O3 -Wall -Wextra -finstrument-functions -I. -I../../metrics/libraries -I../../neural_network/libraries -g -O2 -no-pie distance_detection_train.c pipelines.c ../../neural_network/libraries/trainer.c ../../neural_network/libraries/layer.c ../../neural_network/libraries/network.c ../../neural_network/libraries/dataset.c ../../neural_network/libraries/tensor.c ../../neural_network/libraries/activation.c ../../computer_vision/libraries/raycasting.c ../../computer_vision/libraries/scene_graph.c ../../computer_vision/libraries/auto_labeler.c ../../computer_vision/libraries/slam_math.c ../../computer_vision/libraries/point_cloud.c ../../computer_vision/libraries/image_decoders.c ../../metrics/libraries/image_handler.c profiler.o -lm -o train_distance
+gcc -O3 -Wall -Wextra -finstrument-functions -I. -I../../metrics/libraries -I../../neural_network/libraries -g -O2 -no-pie distance_detection_train.c pipelines.c ../../neural_network/libraries/trainer.c ../../neural_network/libraries/layer.c ../../neural_network/libraries/network.c ../../neural_network/libraries/dataset.c ../../neural_network/libraries/tensor.c ../../neural_network/libraries/activation.c ../../computer_vision/libraries/raycasting.c ../../computer_vision/libraries/scene_graph.c ../../computer_vision/libraries/auto_labeler.c ../../computer_vision/libraries/slam_math.c ../../computer_vision/libraries/point_cloud.c ../../computer_vision/libraries/image_decoders.c ../../metrics/libraries/image_handler.c timer.o -lm -o train_distance
+../../neural_network/libraries/layer.c: In function ‘Layer_make_upsample’:
+../../neural_network/libraries/layer.c:244:49: warning: unused parameter ‘in_height’ [-Wunused-parameter]
+  244 | Layer* Layer_make_upsample(int in_channels, int in_height, int in_width, int scale_factor){
+      |                                             ~~~~^~~~~~~~~
+../../neural_network/libraries/layer.c:244:64: warning: unused parameter ‘in_width’ [-Wunused-parameter]
+  244 | Layer* Layer_make_upsample(int in_channels, int in_height, int in_width, int scale_factor){
+      |                                                            ~~~~^~~~~~~~
+../../computer_vision/libraries/slam_math.c: In function ‘project_depth_to_3d’:
+../../computer_vision/libraries/slam_math.c:70:17: warning: unused variable ‘MAX_DEPTH_METERS’ [-Wunused-variable]
+   70 |     const float MAX_DEPTH_METERS = 5.0f;
+      |                 ^~~~~~~~~~~~~~~~
+#gcc -O3 -Wall -Wextra -finstrument-functions -I. -I../../metrics/libraries -I../../neural_network/libraries -g -O2 -no-pie  -lm -o train_distance

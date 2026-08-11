@@ -1,0 +1,33 @@
+
+make_and_run_training():
+    Network_make();
+
+    Layer_make_dense();
+    Network_add_dense();
+
+    switch: hidden layer type
+    convolution -> layer_make_convolution(); -> Network_add_convolution;
+    pooling -> layer_make_pooling(); -> Network_add_pooling;
+    addition -> Network_add_addtion();
+    upsample -> Network_add_upsample();
+
+    switch: output type
+    dense -> layer_make_dense(); -> Network_add_dense();
+    convolution -> layer_make_convolution(); -> Network_add_convolution();
+
+
+    Trainer_train()
+
+    Network_free();
+
+
+
+Trainer_train():
+    dataset_make()
+    tensor_make()
+    Network_forward()
+    Network_compute_loss()
+    Network_backward()
+    trainer_evaluate()
+
+
