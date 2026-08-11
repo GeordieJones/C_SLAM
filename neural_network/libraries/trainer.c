@@ -442,7 +442,7 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
     printf("==================================================\n\n");
 
     // =========================================================================
-    // OPTION A: Network structure already made (e.g., initialized in pipeline)
+    // OPTION A: Network structure already made
     // =========================================================================
     if (net->num_layers > 0) {
         if (net->num_layers != num_layers) {
@@ -464,9 +464,9 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
             if (fread(&has_weights, sizeof(int), 1, file) != 1) {break;}
 
             net_layer->type = saved_type;
-            layer->activation = saved_act;
+            if (layer) layer->activation = saved_act;
 
-            if (has_weights) {
+            if (has_weights && layer) {
                 int w_ndim;
                 if (fread(&w_ndim, sizeof(int), 1, file) != 1) {}
                 if (layer->weights->ndim != w_ndim) {
@@ -490,48 +490,38 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
 
                 int b_ndim;
                 if (fread(&b_ndim, sizeof(int), 1, file) != 1) {}
-                if (layer->biases->ndim != b_ndim) {
+                if (layer->biases && layer->biases->ndim != b_ndim) {
                     printf("ERROR: Layer %d biases dimensions mismatch\n", i);
                     fclose(file);
                     return;
                 }
 
-                int* temp_b = malloc(b_ndim * sizeof(int));
-                if (fread(temp_b, sizeof(int), b_ndim, file) != (size_t)b_ndim) {} 
-                for (int j = 0; j < b_ndim; j++) {
-                    if (layer->biases->shape[j] != temp_b[j]) {
-                        printf("ERROR: Layer %d biases shape mismatch\n", i);
-                        free(temp_b);
-                        fclose(file);
-                        return;
+                if (layer->biases) {
+                    int* temp_b = malloc(b_ndim * sizeof(int));
+                    if (fread(temp_b, sizeof(int), b_ndim, file) != (size_t)b_ndim) {} 
+                    for (int j = 0; j < b_ndim; j++) {
+                        if (layer->biases->shape[j] != temp_b[j]) {
+                            printf("ERROR: Layer %d biases shape mismatch\n", i);
+                            free(temp_b);
+                            fclose(file);
+                            return;
+                        }
                     }
+                    free(temp_b);
+                    if (fread(layer->biases->data, sizeof(float), layer->biases->total_elements, file) != (size_t)layer->biases->total_elements) {}
                 }
-                free(temp_b);
-                if (fread(layer->biases->data, sizeof(float), layer->biases->total_elements, file) != (size_t)layer->biases->total_elements) {}
             }
         }
     }
     // =========================================================================
-    // OPTION B: Building network layers from scratch using passed-in hparams
+    // OPTION B: Building network layers from scratch using hparams
     // =========================================================================
-
-
-    else
-    {
-
-       if(!net){
-            printf("ERROR: must have a valid pointer to network\n");
-            fclose(file);
-            return;
-        }
-
+    else {
         net->num_layers = 0;
         net->layers = NULL;
 
-        //int current_height = params->input_height;
-        //int current_width = params->input_width;
-        int current_height = 120;
-        int current_width  = 160;
+        int current_height = params->input_height;
+        int current_width  = params->input_width;
         int current_channels = 1; 
 
         printf("[LOOP DEBUG] Entering dynamic loop for %d expected layers...\n", num_layers);
@@ -542,7 +532,6 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
             printf("[LOOP LAYER %d] Starting iteration layout check...\n", i);
             fflush(stdout);
 
-
             LayerType type;
             ActivationType activation;
             int has_weights = -1;
@@ -550,7 +539,6 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
             if (fread(&type, sizeof(LayerType), 1, file) != 1) { break; }
             if (fread(&activation, sizeof(ActivationType), 1, file) != 1) { break; }
             if (fread(&has_weights, sizeof(int), 1, file) != 1) { break; }
-
 
             printf("[LOOP LAYER %d] Decoded structural types: Type=%d, Act=%d, HasWeights=%d\n", i, type, activation, has_weights);
             fflush(stdout);
@@ -565,58 +553,42 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
                 Network_add_upsample(net, 2, 0); 
                 continue;
             }
+            if (type == LAYER_POOLING) {
+                printf("[LOOP LAYER %d] Execution path: LAYER_POOLING\n", i); fflush(stdout);
+                Layer* pool_layer = Layer_make_pooling(current_channels, current_height, current_width, params->pool_size, 2, 0);
+                Network_add_pooling(net, pool_layer, 0);
+                
+                current_height = ((current_height - params->pool_size) / 2) + 1;
+                current_width  = ((current_width  - params->pool_size) / 2) + 1;
+
+                int new_idx = net->num_layers - 1;
+                int pool_out_shape[4] = {1, current_channels, current_height, current_width};
+                net->Layer_outputs[new_idx] = Tensor_make(4, pool_out_shape);
+                continue;
+            }
 
             Layer* new_layer = NULL;
 
-            
-
             if (has_weights) {
                 int w_dim = 0;
-                if (fread(&w_dim, sizeof(int), 1, file) != 1) {
-                    printf("[LOOP LAYER %d] Error reading w_dim\n", i); fflush(stdout);
-                }
-                printf("[LOOP LAYER %d] Raw file metadata -> w_dim: %d\n", i, w_dim);
-                fflush(stdout);
+                if (fread(&w_dim, sizeof(int), 1, file) != 1) {}
                 
                 int* w_shape = malloc(w_dim * sizeof(int));
-                if (fread(w_shape, sizeof(int), w_dim, file) != (size_t)w_dim) {
-                    printf("[LOOP LAYER %d] Error reading w_shape array\n", i); fflush(stdout);
-                }
+                if (fread(w_shape, sizeof(int), w_dim, file) != (size_t)w_dim) {}
 
-                // PRINT EXACTLY WHAT THE FILE SAYS THE SHAPE IS
-                printf("[LOOP LAYER %d] Raw file metadata -> w_shape elements: ", i);
-                for(int d = 0; d < w_dim; d++) {
-                    printf("[%d]: %d  ", d, w_shape[d]);
-                }
-                printf("\n");
-                fflush(stdout);
-
-
-            if (type == LAYER_DENSE) {
-                    printf("[LOOP LAYER %d] Building DENSE with shape: %d x %d\n", i, w_shape[0], w_shape[1]); fflush(stdout);
+                if (type == LAYER_DENSE) {
                     new_layer = Layer_make_dense(w_shape[0], w_shape[1], activation, 0);
-                    
-                    size_t r_w = fread(new_layer->weights->data, sizeof(float), new_layer->weights->total_elements, file);
-                    printf("[LOOP LAYER %d] Read %zu / %d weights.\n", i, r_w, new_layer->weights->total_elements);
-                    
-                    printf("[DIAGNOSTIC LAYER %d] First 5 Dense weights: ", i);
-                    for(int w = 0; w < (new_layer->weights->total_elements < 5 ? new_layer->weights->total_elements : 5); w++) {
-                        printf("%f ", new_layer->weights->data[w]);
-                    }
-                    printf("\n"); fflush(stdout);
-
-
+                    fread(new_layer->weights->data, sizeof(float), new_layer->weights->total_elements, file);
 
                     int b_dim = 0;
                     if (fread(&b_dim, sizeof(int), 1, file) != 1) {}
                     int* b_shape = malloc(b_dim * sizeof(int));
                     if (fread(b_shape, sizeof(int), b_dim, file) != (size_t)b_dim) {}
                     free(w_shape);
-                    if (fread(new_layer->biases->data, sizeof(float), new_layer->biases->total_elements, file) != (size_t)new_layer->biases->total_elements) {}
                     free(b_shape);
+                    if (fread(new_layer->biases->data, sizeof(float), new_layer->biases->total_elements, file) != (size_t)new_layer->biases->total_elements) {}
 
-                    Network_add_dense(net, new_layer,0);
-
+                    Network_add_dense(net, new_layer, 0);
                 } 
                 else if (type == LAYER_CONVOLUTION) {
                     int out_channels = w_shape[0];
@@ -624,29 +596,11 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
                     int kernel_size  = w_shape[2];
 
                     if (in_channels == 0 && current_channels > 0) {
-                        printf("[PATCH] Detected 0 input channels in file. Overriding with tracked current_channels: %d\n", current_channels);
-                        fflush(stdout);
                         in_channels = current_channels;
                     }
                     
-                    printf("[LOOP LAYER %d] Passing to Layer_make_convolution -> In: %d, Out: %d, K: %d\n", i, in_channels, out_channels, kernel_size);
-                    fflush(stdout);
-
-                    new_layer = Layer_make_convolution(in_channels, out_channels, current_height, current_width, kernel_size, 1,0, activation,0);//params->stride, params->padding
-
-                    int expected_elements = out_channels * in_channels * kernel_size * kernel_size;
-                    printf("[LOOP LAYER %d] Allocated layer weights buffer pointer: %p, Total Expected Elements to read: %d\n", i, (void*)new_layer->weights->data, expected_elements);
-                    fflush(stdout);
-                    
-                    size_t read_elements = fread(new_layer->weights->data, sizeof(float), new_layer->weights->total_elements, file);
-                    printf("[LOOP LAYER %d] Fread weights completion status: read %zu elements\n", i, read_elements);
-                    
-                    printf("[DIAGNOSTIC LAYER %d] First 5 Conv weights: ", i);
-                    for(int w = 0; w < (expected_elements < 5 ? expected_elements : 5); w++) {
-                        printf("%f ", new_layer->weights->data[w]);
-                    }
-                    printf("\n"); fflush(stdout);
-                    
+                    new_layer = Layer_make_convolution(in_channels, out_channels, current_height, current_width, kernel_size, 1, 0, activation, 0);
+                    fread(new_layer->weights->data, sizeof(float), new_layer->weights->total_elements, file);
                     free(w_shape);
 
                     int b_dim = 0;
@@ -658,55 +612,21 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
 
                     int next_height = (current_height - kernel_size + 2 * params->padding) / params->stride + 1;
                     int next_width  = (current_width  - kernel_size + 2 * params->padding) / params->stride + 1;
-                    //
-                    Network_add_convolution(net, new_layer, next_height, next_width,0);
+                    
+                    Network_add_convolution(net, new_layer, next_height, next_width, 0);
                     current_height = next_height;
                     current_width  = next_width;
                     current_channels = out_channels;
 
-
-
-
                     int new_idx = net->num_layers - 1;
                     int conv_out_shape[4] = {1, current_channels, current_height, current_width};
                     net->Layer_outputs[new_idx] = Tensor_make(4, conv_out_shape);
-
-
-
-
-
                 }
             }
-
-
-
-
-            else if (type == LAYER_POOLING) {
-                printf("[LOOP LAYER %d] Constructing POOLING\n", i);
-                fflush(stdout);
-                
-                new_layer = Layer_make_pooling(current_channels, current_height, current_width, params->pool_size, 2, 0);
-                Network_add_pooling(net, new_layer, 0);
-                
-                current_height = ((current_height - params->pool_size) / 2) + 1;
-                current_width  = ((current_width  - params->pool_size) / 2) + 1;
-
-
-                int new_idx = net->num_layers - 1;
-                int pool_out_shape[4] = {1, current_channels, current_height, current_width};
-                net->Layer_outputs[new_idx] = Tensor_make(4, pool_out_shape);
-            }
-            
             printf("[LOOP LAYER %d] Finished processing successfully.\n", i);
             fflush(stdout);
         }
     }
-
-
-
-
-
-
 
     if (ferror(file)) {
         printf("ERROR: OS error occurred while parsing saved file\n");
@@ -716,7 +636,6 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
 
     fclose(file);
 }
-
 
 
 
