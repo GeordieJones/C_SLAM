@@ -38,7 +38,7 @@ int main(void) {
             .max_epochs = 4,
             .early_stop = 5,
             .early_stop_delta = 0.005f,
-            .losstype = LOSS_MSE, // Distance/regression mapping uses Mean Squared Error
+            .losstype = LOSS_MASKED_MSE, // MSE that ignores pixels with no ground-truth depth (target == 0)
             .classification_axis = 1,
             .training_ratio = 0.80f,
             

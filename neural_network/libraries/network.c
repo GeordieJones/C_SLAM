@@ -529,6 +529,28 @@ float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor
             break;
         }
 
+        case LOSS_MASKED_MSE:{
+            // Depth datasets store missing depth as 0. Leave those pixels out of
+            // both the loss and the gradient so the model isn't trained to call them "infinitely far".
+            int valid = 0;
+            for(int i = 0; i < predictions->total_elements; i++){
+                if(targets->data[i] > 0.0f) valid++;
+            }
+            float denom = (valid > 0) ? (float)valid : 1.0f;
+            float l_squared = 0.0f;
+            for(int i = 0; i < predictions->total_elements; i++){
+                if(targets->data[i] > 0.0f){
+                    float diff = predictions->data[i] - targets->data[i];
+                    l_squared += diff * diff;
+                    loss_gradient_dest->data[i] = (2.0f * diff) / denom;
+                }else{
+                    loss_gradient_dest->data[i] = 0.0f;
+                }
+            }
+            avg_loss = l_squared / denom;
+            break;
+        }
+
         case LOSS_CROSS_ENTROPY:{
             
             float l_sum = 0.0f;
