@@ -38,7 +38,7 @@ int main(void) {
             .max_epochs = 4,
             .early_stop = 5,
             .early_stop_delta = 0.005f,
-            .losstype = LOSS_MSE, // Distance/regression mapping uses Mean Squared Error
+            .losstype = LOSS_MASKED_MSE, // MSE that ignores pixels with no ground-truth depth (target == 0)
             .classification_axis = 1,
             .training_ratio = 0.80f,
             
@@ -46,7 +46,7 @@ int main(void) {
             .input_height = 120, 
             .input_width = 160,
             .stride = 1,
-            .padding = 0,
+            .padding = 1, // keeps 120x160 with 3x3 kernels
             .pool_size = 2
         },
 
@@ -60,7 +60,7 @@ int main(void) {
         .output_type = LAYER_CONVOLUTION,
         .output_act = ACTIVATION_NONE, // No bounding clamp for true regression distance calculations
 
-        .kernel_size = 1,//conv = 1 dense =3
+        .kernel_size = 3, // 3x3 so each conv sees neighbouring pixels (1x1 only saw one pixel)
         .output_channels = 1, //conv =1 dense =16
         
         .verbose = verbose_in
