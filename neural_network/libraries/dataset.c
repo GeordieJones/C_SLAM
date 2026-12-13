@@ -353,6 +353,19 @@ int Dataset_read_batch(const char* filename, int batch_idx, int batch_size, Data
 
     int total_features_per_sample = channels * height * width;
 
+    // Refuse to read samples that don't fit the destination tensor. Without this,
+    // a dataset whose HxW differs from the buffer size overflows the heap.
+    int dest_features_per_sample = 1;
+    for (int d = 1; d < dest->x->ndim; d++) {
+        dest_features_per_sample *= dest->x->shape[d];
+    }
+    if (total_features_per_sample != dest_features_per_sample) {
+        fprintf(stderr, "  [DATA ERROR] Dataset samples are %ux%ux%u (%d values) but the batch buffer holds %d values per sample.\n",
+                channels, height, width, total_features_per_sample, dest_features_per_sample);
+        fprintf(stderr, "  [DATA ERROR] Make input_height/input_width match the dataset file, or regenerate the dataset.\n");
+        goto cleanup_error;
+    }
+
     //----------------------------------------------------------------------------------------------------------------------
     //int total_labels_per_sample = dest->y->shape[1]; 
 
