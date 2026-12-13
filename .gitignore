@@ -4,3 +4,15 @@ Python_files/raw_data/
 programs/libraries/models/*.nn
 programs/libraries/*.o
 **/.Makefile.swp
+
+# Logs and build/runtime outputs
+*.log
+programs/libraries/output.log
+programs/libraries/*.o
+programs/libraries/run_slam
+programs/libraries/train_distance
+programs/libraries/test_run
+programs/libraries/img_run
+programs/libraries/output/
+programs/libraries/consol_out/
+slam_env/
