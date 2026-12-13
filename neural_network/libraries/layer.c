@@ -404,7 +404,12 @@ void ConvolutionLayer_forward(Layer* layer, const Tensor* input, Tensor* output,
     int out_elements = out_height * out_width;
 
 
-    if (layer->z_cache == NULL || layer->z_cache->shape[0] != batch_size) {
+    // Reallocate caches when the batch size OR the input/output size changes,
+    // otherwise a different image size overflows inputs_cache in img2col.
+    if (layer->z_cache == NULL || layer->z_cache->shape[0] != batch_size ||
+        layer->z_cache->shape[2] != out_height || layer->z_cache->shape[3] != out_width ||
+        layer->x_cache->shape[1] != in_channels ||
+        layer->x_cache->shape[2] != in_height || layer->x_cache->shape[3] != in_width) {
         if (layer->z_cache) Tensor_free(layer->z_cache);
         if (layer->a_cache) Tensor_free(layer->a_cache);
         if (layer->x_cache) Tensor_free(layer->x_cache);

@@ -652,9 +652,25 @@ float Trainer_evaluate(Network* net, char* dataset_path, int val_start_sample, i
 
     int num_batches = (val_samples + params.batch_size - 1) / params.batch_size;
 
-    int in_channels = net->layers[0].type == 1 ? ((Layer*)net->layers[0].layer_data)->x_cache->shape[1] : 1;
-    int in_height = params.input_height;
-    int in_width  = params.input_width;
+    // Size the buffers from the dataset file header, the same way Trainer_train does.
+    // Using params.input_height/width here overflowed the heap whenever they
+    // didn't match the file (e.g. a 640x640 dataset with a 120x160 config).
+    uint32_t magic = 0, file_samples = 0, file_channels = 0, file_height = 0, file_width = 0;
+    FILE* header_file = fopen(dataset_path, "rb");
+    if (!header_file) {
+        printf("\t[trainer evaluate] ERROR: could not open %s\n", dataset_path);
+        return 0.0f;
+    }
+    if (fread(&magic, sizeof(uint32_t), 1, header_file)) {}
+    if (fread(&file_samples, sizeof(uint32_t), 1, header_file)) {}
+    if (fread(&file_channels, sizeof(uint32_t), 1, header_file)) {}
+    if (fread(&file_height, sizeof(uint32_t), 1, header_file)) {}
+    if (fread(&file_width, sizeof(uint32_t), 1, header_file)) {}
+    fclose(header_file);
+
+    int in_channels = (int)flip_endian(file_channels);
+    int in_height   = (int)flip_endian(file_height);
+    int in_width    = (int)flip_endian(file_width);
 
     int x_shape[4] = {params.batch_size, in_channels, in_height, in_width};
     Tensor* x_work = Tensor_make(4, x_shape);
