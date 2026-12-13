@@ -30,7 +30,8 @@ typedef struct {
 
 typedef enum {
     LOSS_MSE,
-    LOSS_CROSS_ENTROPY
+    LOSS_CROSS_ENTROPY,
+    LOSS_MASKED_MSE   // MSE over pixels whose target > 0 (missing depth is stored as 0)
 } LossType;
 
 
