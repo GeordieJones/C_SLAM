@@ -326,7 +326,7 @@ int run_slam_pipeline(const Slam_pipeline* config){
     Octree_system_init(config->max_octree_nodes);
     
     Point3D scene_min = { -3.0f, -3.0f, 0.0f };
-    Point3D scene_max = {  3.0f,  3.0f, -10.0f };
+    Point3D scene_max = {  3.0f,  3.0f, 10.0f }; // z was -10, making min.z > max.z; points have positive z
 
     OctreeNode* root_node = Octree_make_node(scene_min, scene_max);
     printf("[PIPELINE] Voxel Octree system root node created successfully.\n");
