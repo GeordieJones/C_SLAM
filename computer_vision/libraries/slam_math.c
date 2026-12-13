@@ -67,7 +67,7 @@ Point3D* project_depth_to_3d(const Tensor* depth_map, const CameraIntrinsics* K,
 
     int valid_points = 0;
 
-    const float MAX_DEPTH_METERS = 5.0f;
+    const float MAX_DEPTH_METERS = 10.0f; // matches the octree scene depth in pipelines.c
 
     for(int v = 0; v < height; v++){
         for(int u = 0; u < width; u++){
@@ -79,15 +79,15 @@ Point3D* project_depth_to_3d(const Tensor* depth_map, const CameraIntrinsics* K,
                             (v * depth_map->strides[2]) + u;
             //
             //
-            float d = depth_map->data[pixel_idx];
+            // The network is trained on inverse depth (1 / metres), see data_processing.py.
+            float inv_d = depth_map->data[pixel_idx];
 
-            if(d <= 0.0001f){
+            // Skip non-positive predictions and anything farther than MAX_DEPTH_METERS.
+            if(inv_d <= 1.0f / MAX_DEPTH_METERS){
                 continue;
             }
 
-            //d = d * MAX_DEPTH_METERS;
-
-            //d = 1.0f / (d + 1e-5f); //this is shaky half the time is right other time it fails silently
+            float d = 1.0f / inv_d; // metres
 
             points[valid_points].z = d;
             points[valid_points].x = ((float)u - K->cx) * d / K->fx;
