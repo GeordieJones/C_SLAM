@@ -599,7 +599,7 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
                         in_channels = current_channels;
                     }
                     
-                    new_layer = Layer_make_convolution(in_channels, out_channels, current_height, current_width, kernel_size, 1, 0, activation, 0);
+                    new_layer = Layer_make_convolution(in_channels, out_channels, current_height, current_width, kernel_size, params->stride, params->padding, activation, 0);
                     fread(new_layer->weights->data, sizeof(float), new_layer->weights->total_elements, file);
                     free(w_shape);
 
