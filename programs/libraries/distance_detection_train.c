@@ -46,7 +46,7 @@ int main(void) {
             .input_height = 120, 
             .input_width = 160,
             .stride = 1,
-            .padding = 1, // keeps 120x160 with 3x3 kernels
+            .padding = 1,
             .pool_size = 2
         },
 
@@ -60,7 +60,7 @@ int main(void) {
         .output_type = LAYER_CONVOLUTION,
         .output_act = ACTIVATION_NONE, // No bounding clamp for true regression distance calculations
 
-        .kernel_size = 3, // 3x3 so each conv sees neighbouring pixels (1x1 only saw one pixel)
+        .kernel_size = 3,//conv = 1 dense =3
         .output_channels = 1, //conv =1 dense =16
         
         .verbose = verbose_in
