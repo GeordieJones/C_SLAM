@@ -114,7 +114,7 @@ void col2img(const Tensor* input,int batch_idx, int channels, int height, int wi
 
                         if(!(input_x < 0 || input_x >= width)){
                             int dest_idx =  (batch_idx * output->strides[0]) +
-                                            (c * input->strides[1]) +
+                                            (c * output->strides[1]) +
                                             (input_y * output->strides[2]) +
                                             (input_x * output->strides[3]);
                             output->data[dest_idx] += input->data[src_idx];
