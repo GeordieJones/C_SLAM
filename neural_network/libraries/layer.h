@@ -48,6 +48,12 @@ typedef struct {
                                //
     Tensor* pooling_indices;   // keeping track of pooling locations
 
+    // Adam optimiser state (allocated on the first Layer_update_adam call)
+    Tensor* adam_m_w;
+    Tensor* adam_v_w;
+    Tensor* adam_m_b;
+    Tensor* adam_v_b;
+
 } Layer;
 
 
@@ -69,6 +75,9 @@ void DenseLayer_forward(Layer* layer, const Tensor* inputs, Tensor* outputs, int
 void DenseLayer_backward(Layer* layer, const Tensor* grad_output, Tensor* grad_input, int verbose);
 
 void Layer_update(Layer* layer, float learning_rate);
+
+// Adam update. step is the 1-based optimiser step count (used for bias correction).
+void Layer_update_adam(Layer* layer, float learning_rate, int step);
 
 void Layer_upsample();
 

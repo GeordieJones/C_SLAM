@@ -37,8 +37,10 @@ int main(int argc, char* argv[]) {
     config.initial_objects = 100;         // Starting tracking capacity array limit
     
     // Set standard sensor resolution bounds and optical configurations
-    config.intrinsics.fx = 125.0f;
-    config.intrinsics.fy = 125.0f;
+    // NYU Kinect focal length (518.9 px at 640 wide) scaled to the 160 px input,
+    // so projected depth matches the geometry the model was trained on.
+    config.intrinsics.fx = 129.7f;
+    config.intrinsics.fy = 129.7f;
     config.intrinsics.cx = 80.0f;
     config.intrinsics.cy = 60.0f;
     config.intrinsics.width = 160;

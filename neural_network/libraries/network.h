@@ -24,6 +24,11 @@ typedef struct {
     NetworkLayer* layers;    
     Tensor** Layer_outputs; 
     Tensor** Layer_gradients; 
+
+    // Skip-connection gradients waiting to be added to Layer_gradients[i]
+    // (filled by LAYER_ADD in Network_backward). Allocated lazily.
+    Tensor** skip_grad_accum;
+    int skip_grad_accum_count;
  
     float current_loss;
 } Network;
@@ -31,7 +36,9 @@ typedef struct {
 typedef enum {
     LOSS_MSE,
     LOSS_CROSS_ENTROPY,
-    LOSS_MASKED_MSE   // MSE over pixels whose target > 0 (missing depth is stored as 0)
+    LOSS_MASKED_MSE,  // MSE over pixels whose target > 0 (missing depth is stored as 0)
+    LOSS_MIDAS        // MiDaS-style: scale/shift-invariant MSE + multi-scale gradient matching
+                      // + a metric MSE anchor so outputs stay in metric inverse depth (see network.c)
 } LossType;
 
 
@@ -56,6 +63,9 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
 
 
 void Network_update(Network* net, float learning_rate, int verbose);
+
+// Adam variant of Network_update. step is the 1-based optimiser step count.
+void Network_update_adam(Network* net, float learning_rate, int step);
 
 float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor* targets, LossType loss_type, Tensor* loss_gradient_dest);
 

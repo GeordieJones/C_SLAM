@@ -3,6 +3,8 @@
 #include <string.h>
 #include <time.h>
 #include "timer.h"
+#include <unistd.h>
+#include <sys/syscall.h>
 
 #define MAX_CALL_TIMELINE_EVENTS 8192
 
@@ -76,8 +78,22 @@ uint64_t __attribute__((__no_instrument_function__)) timer_get_time_us(void) {
 static uint64_t g_start_stack[MAX_CALL_TIMELINE_EVENTS];
 static uint32_t g_stack_ptr = 0;
 
+// The timeline below is a single global call stack, so only the main thread may
+// touch it. Worker threads (e.g. OpenMP inside Tensor_matmul) are ignored;
+// their work is still counted inside the main-thread function that spawned them.
+static __thread int t_thread_role = 0; // 0 = unknown, 1 = main thread, 2 = worker
+
+static inline int __attribute__((__no_instrument_function__)) timer_is_main_thread(void) {
+    if (t_thread_role == 0) {
+        t_thread_role = ((pid_t)syscall(SYS_gettid) == getpid()) ? 1 : 2;
+    }
+    return t_thread_role == 1;
+}
+
 void __attribute__((__no_instrument_function__)) __cyg_profile_func_enter(void *this_fn, void *call_site) {
     (void)call_site;
+    (void)this_fn;
+    if (!timer_is_main_thread()) return;
     if (g_stack_ptr < MAX_CALL_TIMELINE_EVENTS) {
         g_start_stack[g_stack_ptr++] = timer_get_time_us();
     }
@@ -86,6 +102,7 @@ void __attribute__((__no_instrument_function__)) __cyg_profile_func_enter(void *
 
 void __attribute__((__no_instrument_function__)) __cyg_profile_func_exit(void *this_fn, void *call_site) {
     (void)call_site;
+    if (!timer_is_main_thread()) return;
     uint64_t end_time = timer_get_time_us();
     
     if (g_current_depth > 0) g_current_depth--;

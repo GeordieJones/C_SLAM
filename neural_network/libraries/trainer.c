@@ -22,7 +22,6 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
         printf("==================================================\n");
     }
 
-    int save_count = 0;
 
     FILE* header_file = fopen(dataset_path, "rb");
     if (!header_file) {
@@ -45,9 +44,11 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
     if(verbose) printf("\t[trainer] num_samples: %d | channels: %d | height: %d | width: %d \n", num_samples, channels, height, width);
 
     
-    if (num_samples > 400) {
-        if(verbose) printf("\n\t[TRAINER] Capping total samples from %u down to 400 for testing.\n", num_samples);
-        num_samples = 400;
+    // Optional cap (params->max_samples). This used to be hard-coded to 400,
+    // which silently threw away most of the dataset.
+    if (params->max_samples > 0 && num_samples > (uint32_t)params->max_samples) {
+        printf("\t[TRAINER] Capping total samples from %u down to %d (params.max_samples).\n", num_samples, params->max_samples);
+        num_samples = (uint32_t)params->max_samples;
     }
 
 
@@ -128,6 +129,11 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
     int total_batches = (train_samples + params->batch_size - 1) / params->batch_size;
     if(verbose) printf("\t[TRAINER] Total calculation runs planned: %d batches per epoch\n", total_batches);
 
+    // Visit training batches in a different order every epoch.
+    int* batch_order = malloc((total_batches > 0 ? total_batches : 1) * sizeof(int));
+    for (int b = 0; b < total_batches; b++) batch_order[b] = b;
+    int optimizer_step = 0;
+
     for(int i = progress->current_epoch; i < params->max_epochs; i++){
         progress->current_epoch = i;
         float epoch_loss_sum = 0.0f;
@@ -135,7 +141,13 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
 
         printf("\n\t--- Starting Epoch %d ---\n", i + 1);
 
-        for(int b = 0; b < total_batches; b++){
+        for (int b = total_batches - 1; b > 0; b--) {
+            int j = rand() % (b + 1);
+            int tmp = batch_order[b]; batch_order[b] = batch_order[j]; batch_order[j] = tmp;
+        }
+
+        for(int bi = 0; bi < total_batches; bi++){
+            int b = batch_order[bi];
             if(verbose) printf("\t\t[BATCH %d/%d] Reading binary raw batch memory data stream...\n", b, total_batches);
             int samples_read = Dataset_read_batch(dataset_path, b, params->batch_size, batch, verbose);
             if(verbose) printf("\t\t[BATCH %d/%d] Raw bytes translated. Samples returned: %d\n", b, total_batches, samples_read);
@@ -143,6 +155,27 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
             if (samples_read <= 0) {
                 printf("\t\t[BATCH %d] Empty execution space block. Skipping iteration step.\n", b);
                 continue;
+            }
+
+            // Left/right mirror augmentation: a mirrored room has mirrored depth,
+            // so this doubles the effective variety of a small dataset like NYU.
+            if (params->augment_flip) {
+                int hw_h = (int)height, hw_w = (int)width;
+                for (int sidx = 0; sidx < samples_read; sidx++) {
+                    if (rand() & 1) continue;
+                    for (int c = 0; c < (int)channels; c++) {
+                        float* img = &batch->x->data[((size_t)sidx * channels + c) * hw_h * hw_w];
+                        for (int r = 0; r < hw_h; r++) {
+                            float* row = &img[r * hw_w];
+                            for (int k = 0; k < hw_w / 2; k++) { float t = row[k]; row[k] = row[hw_w - 1 - k]; row[hw_w - 1 - k] = t; }
+                        }
+                    }
+                    float* dep = &batch->y->data[(size_t)sidx * hw_h * hw_w];
+                    for (int r = 0; r < hw_h; r++) {
+                        float* row = &dep[r * hw_w];
+                        for (int k = 0; k < hw_w / 2; k++) { float t = row[k]; row[k] = row[hw_w - 1 - k]; row[hw_w - 1 - k] = t; }
+                    }
+                }
             }
 
             // Adjust dynamically tracked dimension layouts
@@ -162,7 +195,7 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
             if(verbose) printf("\t\t[trainer] entering Network compute loss \n");
             float current_loss = Network_compute_loss(net, predictions, batch->y, params->losstype, loss_grad_work);
             epoch_loss_sum += current_loss;
-            printf("\n\t\t[BATCH %d] Segment evaluation complete. epoch_loss_sum: %.4f | current loss value: %.4f\n", b,(double)epoch_loss_sum, (double)current_loss);
+            if(verbose) printf("\n\t\t[BATCH %d] Segment evaluation complete. epoch_loss_sum: %.4f | current loss value: %.4f\n", b,(double)epoch_loss_sum, (double)current_loss);
 
             //printf("[BATCH %d/%d] Executing backward graph validation auto-diff matrix trace...\n", b);
 
@@ -173,7 +206,12 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
 
             //printf("[BATCH %d/%d] Updating stochastic optimization structural weights...\n", b);
             if(verbose) printf("\t\t[trainer] entering Network update \n");
-            Network_update(net, params->learning_rate, verbose);
+            if (params->optimizer == OPTIMIZER_ADAM) {
+                optimizer_step++;
+                Network_update_adam(net, params->learning_rate, optimizer_step);
+            } else {
+                Network_update(net, params->learning_rate, verbose);
+            }
             //printf("[BATCH %d/%d] Optimization cycle iteration completed successfully.\n", b);
 
             batch_count++;
@@ -183,31 +221,25 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
         avg_loss = Trainer_evaluate(net, (char*)dataset_path, val_start_sample, val_samples, *params);
         printf("\n\n\t[TRAINER DEBUG] Validation tracking completed. Validation score returned: %.4f\n\n", avg_loss);
 
-        // Early stopping metrics evaluation
-        float min_range = progress->best_validation_loss - params->early_stop_delta;
-        float max_range = progress->best_validation_loss + params->early_stop_delta;
-
-        if(avg_loss >= min_range && avg_loss <= max_range){
+        // Early stopping: count epochs that fail to beat the best loss by at least
+        // early_stop_delta. (The old check only counted epochs that landed within
+        // +/- delta of the best, so a validation loss that got worse never stopped training.)
+        if(avg_loss < progress->best_validation_loss - params->early_stop_delta){
+            progress->unchanged_counter = 0;
+        }else{
             progress->unchanged_counter++;
         }
+
+        // Keep the best model on disk, not whatever the last epoch happened to be.
         if(avg_loss < progress->best_validation_loss){
             progress->best_validation_loss = avg_loss;
-            progress->unchanged_counter = 0;
+            printf("\t[TRAINER] New best validation loss %.5f, saving model.\n", avg_loss);
+            Trainer_save_model(net, params, progress);
         }
 
-        if(progress->unchanged_counter == params->early_stop){
+        if(params->early_stop > 0 && progress->unchanged_counter >= params->early_stop){
             printf("early stop due to little change in validation\n");
             break;
-        }
-
-        // Periodic saves
-        if(save_count == params->save_frequency){
-            printf("\t[TRAINER] Reached file checkpoint flag limits. Serializing structure to storage disk...\n");
-            printf("\t[trainer] saving model in trainer save model");
-            Trainer_save_model(net, params, progress);
-            save_count = 0;
-        }else{
-            save_count++;
         }
 
         float display_loss = 0.0f;
@@ -220,9 +252,8 @@ void Trainer_train(Network* net, const char* dataset_path, Hyperparameters* para
         printf("\tEpoch %d | Train Loss: %.4f | Val Loss: %.4f\n", i + 1, display_loss, avg_loss);
     }
 
-    printf("finished training best validation was: %f", progress->best_validation_loss);
-    printf("\t[trainer] saving model in trainer save model");
-    Trainer_save_model(net, params, progress);
+    printf("finished training, best validation was: %f (saved to %s)\n", progress->best_validation_loss, params->save_location);
+    free(batch_order);
 
     if(verbose) printf("[TRAINER DEBUG] Freeing memory allocations...\n");
     Tensor_free(dummy_input_grad);
@@ -274,10 +305,12 @@ void Trainer_save_model(Network* net, Hyperparameters* params, Progress* progres
             
             printf("      [LAYER %d] Weightless/Bypass Layer Type (No Weights/Biases)\n", i);
             
-            // Save metadata headers
+            // Save metadata headers. Weightless layers have no activation, so
+            // that slot stores the Add layer's skip source index instead
+            // (0 for other layers; older files load as skip source 0).
             fwrite(&(net_layer->type), sizeof(LayerType), 1, file);
-            ActivationType dummy_act = ACTIVATION_NONE;
-            fwrite(&dummy_act, sizeof(ActivationType), 1, file);
+            int extra = (net_layer->type == LAYER_ADD) ? net_layer->skip_source_idx : 0;
+            fwrite(&extra, sizeof(int), 1, file);
 
             // Mark learnable parameters state as FALSE
             int has_weights = 0;
@@ -311,21 +344,9 @@ void Trainer_save_model(Network* net, Hyperparameters* params, Progress* progres
             if (net_layer->type == LAYER_CONVOLUTION && true_ndim == 2) {
                 true_ndim = 4;
                 
-                int prev_out_channels = 1; // Fallback for the first layer
-                if (i > 0) {
-                    for(int idx = i-1; idx >= 0; idx--){
-                        NetworkLayer* prev_nl = &(net->layers[idx]);
-                        if(prev_nl->type == LAYER_CONVOLUTION){
-                            Layer* prev_conv = (Layer*)prev_nl->layer_data;
-                            if(prev_conv) prev_out_channels = prev_conv->output_channels;
-                            break;
-                        }else if(prev_nl->type == LAYER_DENSE){
-                            Layer* prev_dense = (Layer*)prev_nl->layer_data;
-                            if(prev_dense) prev_out_channels = prev_dense->output_channels;
-                            break;
-                        }
-                    }
-                }
+                // Layer_make_convolution stores in_channels in input_dim. (Searching
+                // back for the previous conv assumed a 1-channel network input.)
+                int prev_out_channels = layer->input_dim;
 
                 int k_size = (layer->kernel_size > 0) ? layer->kernel_size : 3;
 
@@ -544,13 +565,16 @@ void Trainer_load_model(Network* net, Hyperparameters* params, Progress* progres
             fflush(stdout);
 
             if (type == LAYER_ADD) {
-                printf("[LOOP LAYER %d] Execution path: LAYER_ADD\n", i); fflush(stdout);
-                Network_add_addition(net, 0, 0); 
+                int skip_idx = (int)activation; // stored in the activation slot, see Trainer_save_model
+                printf("[LOOP LAYER %d] Execution path: LAYER_ADD (skip from layer %d)\n", i, skip_idx); fflush(stdout);
+                Network_add_addition(net, skip_idx, 0); 
                 continue;
             }
             if (type == LAYER_UPSAMPLE) {
                 printf("[LOOP LAYER %d] Execution path: LAYER_UPSAMPLE\n", i); fflush(stdout);
-                Network_add_upsample(net, 2, 0); 
+                Network_add_upsample(net, 2, 0);
+                current_height *= 2;
+                current_width  *= 2;
                 continue;
             }
             if (type == LAYER_POOLING) {

@@ -16,6 +16,8 @@ Network* Network_make(){
     network->layers = NULL;
     network->Layer_outputs = NULL;
     network->Layer_gradients = NULL;
+    network->skip_grad_accum = NULL;
+    network->skip_grad_accum_count = 0;
     network->current_loss = 0.0f;
     
     printf("\t network made\n");
@@ -45,7 +47,7 @@ void Network_add_dense(Network* net, Layer* layer, int verbose){
             prev_output_features = prev_layer->output_dim;
         } else if (prev_nl->type == LAYER_CONVOLUTION || prev_nl->type == LAYER_POOLING) {
             // Read directly from the allocated placeholder tensor shape configuration!
-            Tensor* prev_out_tensor = net->Layer_outputs[net->num_layers - 1];
+            Tensor* prev_out_tensor = temp_outputs[net->num_layers - 1]; // net->Layer_outputs may already be freed by the realloc above
             // If it's a 4D spatial volume, flatten it conceptually to match the incoming Dense input size
             if (prev_out_tensor->ndim == 4) {
                 prev_output_features = prev_out_tensor->shape[1] * prev_out_tensor->shape[2] * prev_out_tensor->shape[3];
@@ -93,6 +95,24 @@ void Network_add_dense(Network* net, Layer* layer, int verbose){
 }
 
 
+// Number of channels produced by layer idx, walking back through layers that
+// keep the channel count (pooling, upsample, add).
+static int channels_out_of(const NetworkLayer* layers, int idx){
+    for(int k = idx; k >= 0; k--){
+        if(layers[k].type == LAYER_CONVOLUTION && layers[k].layer_data){
+            return ((Layer*)layers[k].layer_data)->output_channels;
+        }
+        if(layers[k].type == LAYER_DENSE && layers[k].layer_data){
+            return ((Layer*)layers[k].layer_data)->output_dim;
+        }
+        if(layers[k].type == LAYER_POOLING && layers[k].layer_data){
+            return ((Layer*)layers[k].layer_data)->input_dim;
+        }
+    }
+    return 0;
+}
+
+
 void Network_add_convolution(Network* net, Layer* layer, int out_height, int out_width, int verbose) {
     int new_layers = net->num_layers + 1;
 
@@ -107,27 +127,7 @@ void Network_add_convolution(Network* net, Layer* layer, int out_height, int out
 
 
     if(net->num_layers > 0){
-        NetworkLayer* prev_nl = &temp_layers[net->num_layers - 1];
-        int prev_channels = 0;
-        
-        if (prev_nl->type == LAYER_CONVOLUTION) {
-            Layer* prev_conv = (Layer*)prev_nl->layer_data;
-            prev_channels = prev_conv->output_channels;
-        } else if (prev_nl->type == LAYER_POOLING || prev_nl->type == LAYER_ADD) {
-            Tensor* prev_out_tensor = net->Layer_outputs[net->num_layers - 1];
-            prev_channels = prev_out_tensor->shape[1]; 
-        } else if (prev_nl->type == LAYER_DENSE) {
-            Layer* prev_dense = (Layer*)prev_nl->layer_data;
-            prev_channels = prev_dense->output_dim;
-        } else if (prev_nl->type == LAYER_UPSAMPLE){
-            for(int idx = net->num_layers -1; idx >=0; idx--){
-                if(net->layers[idx].type == LAYER_CONVOLUTION){
-                    Layer* conv = (Layer*)net->layers[idx].layer_data;
-                    prev_channels = conv->output_channels;
-                    break;
-                }
-            }
-        }
+        int prev_channels = channels_out_of(temp_layers, net->num_layers - 1); // net->layers may be freed by the realloc above
 
         if(verbose) printf("\t[network add convolution] Prev layer output channels: %d, New conv input channels: %d\n", prev_channels, layer->input_dim);
         
@@ -242,6 +242,7 @@ void Network_add_upsample(Network* net, int scale_factor, int verbose) {
     // 2. Setup layer metadata
     int new_idx = net->num_layers;
     net->layers[new_idx].type = LAYER_UPSAMPLE;
+    net->layers[new_idx].layer_data = NULL; // weightless; left uninitialised, Network_free would free a garbage pointer
     // We store the scale factor in skip_source_idx as a trick
     // since Upsample doesn't have a source index.
     net->layers[new_idx].skip_source_idx = scale_factor;
@@ -391,6 +392,11 @@ Tensor* Network_forward(Network* net, const Tensor* input, int verbose){
         }else if(net->layers[i].type == LAYER_ADD){ 
             int skip_idx = net->layers[i].skip_source_idx;
             Tensor* skip_tensor = net->Layer_outputs[skip_idx];
+            if(!skip_tensor || skip_tensor->total_elements != current_output->total_elements){
+                fprintf(stderr, "[NETWORK ERROR] Add layer %d: skip source %d has %d elements, input has %d. Check the skip index and channel counts.\n",
+                        i, skip_idx, skip_tensor ? skip_tensor->total_elements : -1, current_output->total_elements);
+                exit(EXIT_FAILURE);
+            }
             Layer_forward_add(current_input, skip_tensor, current_output);
         }else if(net->layers[i].type == LAYER_UPSAMPLE){
             int scale_factor = net->layers[i].skip_source_idx;
@@ -406,6 +412,15 @@ Tensor* Network_forward(Network* net, const Tensor* input, int verbose){
 
 
 void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_input, int verbose){
+
+    if(net->skip_grad_accum_count != net->num_layers){
+        if(net->skip_grad_accum){
+            for(int k = 0; k < net->skip_grad_accum_count; k++) Tensor_free(net->skip_grad_accum[k]);
+            free(net->skip_grad_accum);
+        }
+        net->skip_grad_accum = (Tensor**)calloc(net->num_layers, sizeof(Tensor*));
+        net->skip_grad_accum_count = net->num_layers;
+    }
     
     for(int i = net->num_layers -1; i>= 0; i--){
         if(verbose) printf("DEBUG: Processing Layer %d (Type Enum Value: %d)\n", i, net->layers[i].type);
@@ -415,6 +430,14 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
             current_output_gradient = (Tensor*)loss_gradient;
         }else{
             current_output_gradient = net->Layer_gradients[i];
+            // Add any skip-connection gradient that LAYER_ADD layers further up routed here.
+            Tensor* acc = net->skip_grad_accum[i];
+            if(acc && current_output_gradient && acc->total_elements == current_output_gradient->total_elements){
+                for(int g = 0; g < acc->total_elements; g++){
+                    current_output_gradient->data[g] += acc->data[g];
+                    acc->data[g] = 0.0f;
+                }
+            }
         }
 
         if(verbose) printf("  -> current_output_gradient: %s (Elements: %d)\n",current_output_gradient ? "VALID" : "NULL",current_output_gradient ? current_output_gradient->total_elements : 0);
@@ -453,24 +476,27 @@ void Network_backward(Network* net, const Tensor* loss_gradient, Tensor* grad_in
             PoolingLayer_backward(layer, current_output_gradient, current_input_gradient);
         }else if(net->layers[i].type == LAYER_ADD){
             if(verbose) printf("  -> Executing Add Layer Backward (Skip Index: %d)...\n", net->layers[i].skip_source_idx);
+            // d(out)/d(input) = 1 for both branches.
             if(i > 0){
                 for(int g = 0; g < current_output_gradient->total_elements; g++){
                     current_input_gradient->data[g] = current_output_gradient->data[g];
                 }
             }
-                //check you added skip_source_idx to the struct later
+            // The skip branch's gradient can't be written straight into
+            // Layer_gradients[skip_idx]: the layer after skip_idx overwrites that
+            // buffer when it runs its own backward later in this loop (this is
+            // what used to silently drop all skip gradients). Park it in
+            // skip_grad_accum and add it once that layer is done.
             int skip_idx = net->layers[i].skip_source_idx;
-            Tensor* skip_grad = net->Layer_gradients[skip_idx];
-            if(verbose) printf("     -> skip_grad pointer: %p\n", (void*)skip_grad);
-
-            if (!skip_grad) {
-                printf("     -> ERROR: skip_grad is NULL at index %d!\n", skip_idx);
-            } else {
-                if(verbose) printf("     -> skip_grad elements: %d\n", skip_grad->total_elements);
-                for(int g = 0; g < current_output_gradient->total_elements; g++){
-                    skip_grad->data[g] += current_output_gradient->data[g];
-                }
-            }         
+            Tensor* acc = net->skip_grad_accum[skip_idx];
+            if(!acc || acc->total_elements != current_output_gradient->total_elements){
+                Tensor_free(acc);
+                acc = Tensor_make(current_output_gradient->ndim, (int*)current_output_gradient->shape);
+                net->skip_grad_accum[skip_idx] = acc;
+            }
+            for(int g = 0; g < current_output_gradient->total_elements; g++){
+                acc->data[g] += current_output_gradient->data[g];
+            }
         }else if(net->layers[i].type == LAYER_UPSAMPLE){
             if(verbose) printf("  -> Executing Upsample Layer Backward...\n");
             int scale_factor = net->layers[i].skip_source_idx;
@@ -499,6 +525,128 @@ void Network_update(Network* net, float learning_rate, int verbose){
             }
         }
     } 
+}
+
+
+void Network_update_adam(Network* net, float learning_rate, int step){
+    for(int i = 0; i < net->num_layers; i++){
+        int type = net->layers[i].type;
+        if((type == LAYER_DENSE || type == LAYER_CONVOLUTION) && net->layers[i].layer_data){
+            Layer_update_adam((Layer*)net->layers[i].layer_data, learning_rate, step);
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// MiDaS-style depth loss (Ranftl et al., "Towards Robust Monocular Depth
+// Estimation"), on inverse depth, per image, over pixels with target > 0:
+//
+//   s, t   = least-squares fit of  s*pred + t  to target          (scale/shift)
+//   r      = s*pred + t - target                                  (aligned residual)
+//   L_ssi  = mean(r^2)                       -> relative structure, any camera/dataset
+//   L_grad = mean over scales k=1,2,4 of mean(|r(x+k)-r(x)| + |r(y+k)-r(y)|)
+//                                            -> sharp depth edges
+//   L_met  = mean((pred - target)^2)         -> keeps output in metric inverse depth
+//                                               so the SLAM projection still works
+//   loss   = W_SSI*L_ssi + W_GRAD*L_grad + W_MET*L_met   (averaged over the batch)
+//
+// The gradient is exact, including the dependence of s on pred (t cancels in
+// the gradient term; for L_ssi the derivatives through s and t vanish because
+// they are least-squares optimal).
+// ---------------------------------------------------------------------------
+#define MIDAS_W_SSI  1.0f
+#define MIDAS_W_GRAD 0.5f
+#define MIDAS_W_MET  0.5f
+
+static float midas_loss(const Tensor* pred, const Tensor* target, Tensor* grad){
+    int B = pred->shape[0];
+    int H = (pred->ndim == 4) ? pred->shape[2] : 1;
+    int W = (pred->ndim == 4) ? pred->shape[3] : pred->total_elements / B;
+    int HW = H * W;
+    const int scales[3] = {1, 2, 4};
+    const int num_scales = 3;
+
+    float* g_r = (float*)malloc(HW * sizeof(float)); // dL_grad / dr for one image
+    double total = 0.0;
+
+    for(int i = 0; i < pred->total_elements; i++) grad->data[i] = 0.0f;
+
+    for(int b = 0; b < B; b++){
+        const float* p = &pred->data[b * HW];
+        const float* y = &target->data[b * HW];
+        float* g = &grad->data[b * HW];
+
+        int n = 0;
+        double sp = 0.0, sy = 0.0;
+        for(int i = 0; i < HW; i++) if(y[i] > 0.0f){ sp += p[i]; sy += y[i]; n++; }
+        if(n < 2) continue;
+        double mp = sp / n, my = sy / n;
+        double sxx = 0.0, sxy = 0.0;
+        for(int i = 0; i < HW; i++) if(y[i] > 0.0f){
+            double dp = p[i] - mp;
+            sxx += dp * dp;
+            sxy += dp * (y[i] - my);
+        }
+        int s_valid = sxx > 1e-8;
+        double s = s_valid ? sxy / sxx : 1.0;
+        double t = my - s * mp;
+
+        // L_ssi and L_met
+        double l_ssi = 0.0, l_met = 0.0;
+        for(int i = 0; i < HW; i++) if(y[i] > 0.0f){
+            double r = s * p[i] + t - y[i];
+            double m = p[i] - y[i];
+            l_ssi += r * r;
+            l_met += m * m;
+            g[i] += (float)((MIDAS_W_SSI * 2.0 * s * r + MIDAS_W_MET * 2.0 * m) / (n * (double)B));
+        }
+        l_ssi /= n;
+        l_met /= n;
+
+        // L_grad on the aligned residual
+        for(int i = 0; i < HW; i++) g_r[i] = 0.0f;
+        double l_grad = 0.0;
+        double dL_ds = 0.0; // through r = s*p + t - y, d r / d s = p
+        for(int si = 0; si < num_scales; si++){
+            int k = scales[si];
+            int pairs = 0;
+            for(int r0 = 0; r0 < H; r0++) for(int c = 0; c < W; c++){
+                int a = r0 * W + c;
+                if(y[a] <= 0.0f) continue;
+                if(c + k < W && y[a + k] > 0.0f) pairs++;
+                if(r0 + k < H && y[a + k * W] > 0.0f) pairs++;
+            }
+            if(pairs == 0) continue;
+            double norm = 1.0 / ((double)pairs * num_scales);
+            for(int r0 = 0; r0 < H; r0++) for(int c = 0; c < W; c++){
+                int a = r0 * W + c;
+                if(y[a] <= 0.0f) continue;
+                int nbr[2] = { (c + k < W) ? a + k : -1, (r0 + k < H) ? a + k * W : -1 };
+                for(int q = 0; q < 2; q++){
+                    int bi = nbr[q];
+                    if(bi < 0 || y[bi] <= 0.0f) continue;
+                    double d = s * (p[bi] - p[a]) - (y[bi] - y[a]);
+                    l_grad += fabs(d) * norm;
+                    double sg = (d > 0.0) ? 1.0 : (d < 0.0 ? -1.0 : 0.0);
+                    g_r[bi] += (float)(sg * norm);
+                    g_r[a]  -= (float)(sg * norm);
+                    dL_ds   += sg * norm * (p[bi] - p[a]);
+                }
+            }
+        }
+        // dL_grad/dp_i = s * dL/dr_i  +  dL/ds * ds/dp_i,
+        // ds/dp_i = ((y_i - my) - 2 s (p_i - mp)) / sxx   (valid pixels only)
+        for(int i = 0; i < HW; i++) if(y[i] > 0.0f){
+            double dsdp = s_valid ? ((y[i] - my) - 2.0 * s * (p[i] - mp)) / sxx : 0.0;
+            g[i] += (float)(MIDAS_W_GRAD * (s * g_r[i] + dL_ds * dsdp) / (double)B);
+        }
+
+        total += MIDAS_W_SSI * l_ssi + MIDAS_W_GRAD * l_grad + MIDAS_W_MET * l_met;
+    }
+
+    free(g_r);
+    return (float)(total / B);
 }
 
 
@@ -551,6 +699,11 @@ float Network_compute_loss(Network* net, const Tensor* predictions, const Tensor
             break;
         }
 
+        case LOSS_MIDAS:{
+            avg_loss = midas_loss(predictions, targets, loss_gradient_dest);
+            break;
+        }
+
         case LOSS_CROSS_ENTROPY:{
             
             float l_sum = 0.0f;
@@ -585,6 +738,11 @@ void Network_free(Network* net){
         if(net->Layer_gradients[i]){
             Tensor_free(net->Layer_gradients[i]);
         }
+    }
+
+    if(net->skip_grad_accum){
+        for(int k = 0; k < net->skip_grad_accum_count; k++) Tensor_free(net->skip_grad_accum[k]);
+        free(net->skip_grad_accum);
     }
 
     if(net->layers) free(net->layers);

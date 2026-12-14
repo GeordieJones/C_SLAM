@@ -10,12 +10,20 @@ from tqdm import tqdm
 
 
 
-def write_custom_binary(output_path, feature_matrices, label_matrices, target_shape=(120, 160)):
+def write_custom_binary(output_path, feature_matrices, label_matrices, target_shape=(120, 160), shuffle_seed=None):
     """
     Writes flat arrays directly into a format readily read by a C Tensor database.
     target_shape: (height, width) to enforce strict dimension uniformity.
+    shuffle_seed: if set, samples are shuffled (X and Y together) before writing.
+        The C trainer takes the first 80% of the file as training data and the rest
+        as validation, so without shuffling NYU's scene-ordered frames the
+        validation set would only contain scenes the model never saw.
     """
     num_samples = len(feature_matrices)
+    if shuffle_seed is not None:
+        order = np.random.RandomState(shuffle_seed).permutation(num_samples)
+        feature_matrices = [feature_matrices[i] for i in order]
+        label_matrices = [label_matrices[i] for i in order]
     height, width = target_shape
     
     header_format = '>5I' 
@@ -36,7 +44,7 @@ def write_custom_binary(output_path, feature_matrices, label_matrices, target_sh
             resized_depth = cv2.resize(depth, (width, height), interpolation=cv2.INTER_NEAREST)
             f.write(resized_depth.astype(np.float32).tobytes())
 
-def process_nyu_to_bin(mat_file_path, output_bin_path, target_shape=(120, 160)):
+def process_nyu_to_bin(mat_file_path, output_bin_path, target_shape=(120, 160), shuffle_seed=0):
     # Converts NYU H5 file matrices to flat binary stream 
     print("Processing NYU Depth V2...")
     with h5py.File(mat_file_path, 'r') as f:
@@ -58,7 +66,7 @@ def process_nyu_to_bin(mat_file_path, output_bin_path, target_shape=(120, 160)):
             features.append(gray)
             labels.append(inv_depth)
             
-        write_custom_binary(output_bin_path, features, labels, target_shape)
+        write_custom_binary(output_bin_path, features, labels, target_shape, shuffle_seed)
 
 
 
@@ -82,11 +90,9 @@ def process_diode_to_bin(diode_val_dir, output_bin_path, target_shape=(120, 160)
     
     for rgb_path, depth_path, mask_path in tqdm(valid_pairs, desc="Parsing DIODE Frames"):
         img = cv2.imread(rgb_path)
-        count = 0
         if img is None:
-            f.write(np.zeros((height, width), dtype=np.float32).tobytes())
-            count += 1
-            print("img is none writing zero to file for idx: {count}")
+            # Skip the pair entirely so features and labels stay aligned.
+            print(f"could not read {rgb_path}, skipping")
             continue
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         
@@ -186,6 +192,12 @@ def process_virtual_kitti_to_bin(rgb_dir, depth_dir, output_bin_path, target_sha
 
 
 if __name__ == "__main__":
+    import sys
+    # `python data_processing.py nyu` only rebuilds the NYU set (1449 frames, ~1 min).
+    if len(sys.argv) > 1 and sys.argv[1] == "nyu":
+        process_nyu_to_bin("../raw_data/nyu_depth/nyu_depth_v2_labeled.mat", "../filtered_data/nyu_training_120x160.bin")
+        sys.exit(0)
+
     # 1. NYU Depth Run
     process_nyu_to_bin("../raw_data/nyu_depth/nyu_depth_v2_labeled.mat", "../filtered_data/nyu_training_set.bin")
     

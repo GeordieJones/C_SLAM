@@ -28,8 +28,16 @@ void Diagnostic_dump_depth(const char* prefix, Tensor* preprocessed_tensor, Tens
         int p_w = preprocessed_tensor->shape[3];//changed from 1 to 3
         
         fprintf(f_gray, "P5\n%d %d\n255\n", p_w, p_h);
-        for (int i = 0; i < p_h * p_w; i++) {
-            unsigned char pixel = (unsigned char)(preprocessed_tensor->data[i] * 255.0f);
+        int p_c = (preprocessed_tensor->ndim == 4) ? preprocessed_tensor->shape[1] : 1;
+        int plane = p_h * p_w;
+        for (int i = 0; i < plane; i++) {
+            // RGB input: write its luma so the preview stays a grayscale PGM.
+            float v = (p_c >= 3)
+                ? 0.299f * preprocessed_tensor->data[i] + 0.587f * preprocessed_tensor->data[plane + i] + 0.114f * preprocessed_tensor->data[2 * plane + i]
+                : preprocessed_tensor->data[i];
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            unsigned char pixel = (unsigned char)(v * 255.0f);
             fputc(pixel, f_gray);
         }
         fclose(f_gray);

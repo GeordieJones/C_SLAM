@@ -22,48 +22,98 @@
 
 
 
-static Tensor* convert_raw_rgb_to_grayscale_tensor(unsigned char* raw_rgb, int src_width, int src_height) {
-    // 1. Force the tensor to be exactly the 120x160 size your NN expects
-    int target_height = 120;
-    int target_width = 160;
-    int shape[4] = {1, 1, target_height, target_width};
+// Grayscale + resize, matching how Python_files/Dataset_managment/data_processing.py
+// built the training set (0.299/0.587/0.114 luma, /255, INTER_AREA-style box
+// averaging). Nearest-neighbour sampling here made inference inputs noisier than
+// anything the network saw during training.
+Tensor* Pipeline_rgb_to_input_tensor(const unsigned char* raw_rgb, int src_width, int src_height, int target_width, int target_height, int channels) {
+    if (!raw_rgb || src_width <= 0 || src_height <= 0) return NULL;
+    if (channels != 1 && channels != 3) channels = 3;
 
+    int shape[4] = {1, channels, target_height, target_width};
     Tensor* t = Tensor_make(4, shape);
     if (!t) return NULL;
+    int plane = target_height * target_width;
 
-    // 2. Loop through the tiny 120x160 target space
     for (int y = 0; y < target_height; y++) {
+        int y0 = (y * src_height) / target_height;
+        int y1 = ((y + 1) * src_height) / target_height;
+        if (y1 <= y0) y1 = y0 + 1;
         for (int x = 0; x < target_width; x++) {
+            int x0 = (x * src_width) / target_width;
+            int x1 = ((x + 1) * src_width) / target_width;
+            if (x1 <= x0) x1 = x0 + 1;
 
-            // 3. Map target pixels backward to find closest source pixel coordinates
-            int src_x = (x * src_width) / target_width;
-            int src_y = (y * src_height) / target_height;
-
-            // Index into the native resolution input data stream
-            int raw_idx = (src_y * src_width + src_x) * 3;
-
-            // Destination offset into flat tensor data array (now safely inside 0 to 19199)
-            int out_idx = y * target_width + x;
-
-            float r = (float)raw_rgb[raw_idx + 0];
-            float g = (float)raw_rgb[raw_idx + 1];
-            float b = (float)raw_rgb[raw_idx + 2];
-
-            // Apply formula normalized to [0.0, 1.0]
-            t->data[out_idx] = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+            float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+            int count = 0;
+            for (int sy = y0; sy < y1 && sy < src_height; sy++) {
+                for (int sx = x0; sx < x1 && sx < src_width; sx++) {
+                    const unsigned char* px = &raw_rgb[(sy * src_width + sx) * 3];
+                    sr += px[0]; sg += px[1]; sb += px[2];
+                    count++;
+                }
+            }
+            float inv = 1.0f / (255.0f * (float)(count > 0 ? count : 1));
+            int o = y * target_width + x;
+            if (channels == 3) {
+                t->data[o]             = sr * inv;
+                t->data[plane + o]     = sg * inv;
+                t->data[2 * plane + o] = sb * inv;
+            } else {
+                t->data[o] = (0.299f * sr + 0.587f * sg + 0.114f * sb) * inv;
+            }
         }
     }
     return t;
 }
 
 
+int Pipeline_model_input_channels(const Network* model) {
+    if (!model || model->num_layers == 0) return 1;
+    for (int i = 0; i < model->num_layers; i++) {
+        if (model->layers[i].type == LAYER_CONVOLUTION || model->layers[i].type == LAYER_DENSE) {
+            const Layer* l = (const Layer*)model->layers[i].layer_data;
+            return (l && l->input_dim > 0) ? l->input_dim : 1;
+        }
+    }
+    return 1;
+}
 
 
+// The network predicts inverse depth (1/metres). This writes metric depth as a
+// colour PPM on a FIXED metre scale (near = red, far = blue), so two images can be
+// compared directly. Per-image min/max stretching makes any output look like a
+// "segmentation" of light and dark regions, even when it isn't depth.
+int Pipeline_export_depth_heatmap(const char* filepath, const Tensor* inv_depth, float min_m, float max_m) {
+    if (!filepath || !inv_depth || inv_depth->ndim != 4) return 0;
+    int h = inv_depth->shape[2];
+    int w = inv_depth->shape[3];
 
+    FILE* fp = fopen(filepath, "wb");
+    if (!fp) return 0;
+    fprintf(fp, "P6\n%d %d\n255\n", w, h);
 
+    for (int i = 0; i < h * w; i++) {
+        float inv = inv_depth->data[i];
+        float d = (inv > 1e-3f) ? 1.0f / inv : max_m;
+        float n = (d - min_m) / (max_m - min_m);   // 0 = near, 1 = far
+        if (n < 0.0f) n = 0.0f;
+        if (n > 1.0f) n = 1.0f;
 
+        // near -> far : red -> yellow -> green -> cyan -> blue
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        if (n < 0.25f)      { r = 1.0f; g = n / 0.25f; }
+        else if (n < 0.5f)  { r = 1.0f - (n - 0.25f) / 0.25f; g = 1.0f; }
+        else if (n < 0.75f) { g = 1.0f; b = (n - 0.5f) / 0.25f; }
+        else                { g = 1.0f - (n - 0.75f) / 0.25f; b = 1.0f; }
 
-
+        fputc((int)(r * 255.0f), fp);
+        fputc((int)(g * 255.0f), fp);
+        fputc((int)(b * 255.0f), fp);
+    }
+    fclose(fp);
+    return 1;
+}
 
 
 int make_and_run_training(const Training_config* config) {
@@ -108,6 +158,22 @@ int make_and_run_training(const Training_config* config) {
     
     if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK MAKE\n");
     Network* net = Network_make();
+
+    // Resume from a saved model (e.g. the previous dataset shard) if requested.
+    FILE* init_file = config->init_model_path ? fopen(config->init_model_path, "rb") : NULL;
+    if (init_file) {
+        fclose(init_file);
+        printf("[RUN_TRAINING] Resuming from saved model %s\n", config->init_model_path);
+        Hyperparameters load_params = config->params;
+        load_params.save_location = config->init_model_path;
+        Trainer_load_model(net, &load_params, NULL);
+        if (net->num_layers == 0) {
+            fprintf(stderr, "[FATAL ERROR] Could not load %s\n", config->init_model_path);
+            Network_free(net);
+            return 0;
+        }
+        goto start_training;
+    }
     if (!net) {
         fprintf(stderr, "[FATAL ERROR] Graph network footprint allocator failure.\n");
         //profiler_shutdown();
@@ -202,16 +268,16 @@ int make_and_run_training(const Training_config* config) {
             }
             
             case LAYER_ADD:
-                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD ADDITION\n");
-                Network_add_addition(net, 0, verbose); // Defaults to a skip branch layout
+                // hidden_dims[i] is the index of the layer whose output is added (skip connection).
+                if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK ADD ADDITION (skip from %d)\n", config->hidden_dims[i]);
+                Network_add_addition(net, config->hidden_dims[i], verbose);
                 break;
             case LAYER_UPSAMPLE:
                 if(verbose) printf("[RUN_TRAINING] ENTERING NETWORK UPSAMPLE\n");
                 Network_add_upsample(net, 2, verbose); // Standard scaling factor
                 current_height *= 2; 
                 current_width  *= 2;
-                
-                current_input_size = config->hidden_dims[i]; 
+                // Upsampling keeps the channel count; hidden_dims[i] is ignored here.
                 break;
             default:
                 fprintf(stderr, "[WARNING] Unknown hidden layer type specified at index %d\n", i);
@@ -278,6 +344,8 @@ int make_and_run_training(const Training_config* config) {
     
     if(verbose) printf("[RUN_TRAINING] Architecture compiled successfully. Node Layers: %d\n", net->num_layers);
 
+start_training:;
+
     Hyperparameters runtime_params = config->params;
     runtime_params.save_location = config->model_save_path;
 
@@ -342,7 +410,7 @@ int run_slam_pipeline(const Slam_pipeline* config){
     printf("[PIPELINE] Allocating Network workspace and calling Trainer_load_model...\n");
     Network* model = Network_make();
     Trainer_load_model(model, (Hyperparameters*)&(config->params), NULL); 
-    if (!model) {
+    if (!model || model->num_layers == 0) {
         fprintf(stderr, "ERROR: Neural network model failed to load from %s\n", config->model_path);
         return 0;
     }
@@ -377,7 +445,9 @@ int run_slam_pipeline(const Slam_pipeline* config){
         Diagnostic_dump_raw_rgb(frame_prefix, raw_frame_buffer, config->intrinsics.width, config->intrinsics.height);
 
         printf("[LOOP] Frame %ld: Converting raw RGB to Grayscale tensor...\n", frame_count);
-        Tensor* input_frame = convert_raw_rgb_to_grayscale_tensor(raw_frame_buffer, config->intrinsics.width, config->intrinsics.height);
+        Tensor* input_frame = Pipeline_rgb_to_input_tensor(raw_frame_buffer, config->intrinsics.width, config->intrinsics.height,
+                                                           config->params.input_width, config->params.input_height,
+                                                           Pipeline_model_input_channels(model));
         if (!input_frame) {
             fprintf(stderr, "[WARNING] Frame %ld conversion failed. Skipping frame.\n", frame_count);
             continue;
@@ -429,6 +499,11 @@ int run_slam_pipeline(const Slam_pipeline* config){
         }
 
         Diagnostic_dump_depth(frame_prefix, input_frame, depth_map);
+        {
+            char heatmap_path[128];
+            snprintf(heatmap_path, sizeof(heatmap_path), "%s_3_depth_heatmap.ppm", frame_prefix);
+            Pipeline_export_depth_heatmap(heatmap_path, depth_map, 0.5f, 6.0f);
+        }
 
 
         printf("[LOOP] Frame %ld: Projecting depth array maps to 3D space...\n", frame_count);

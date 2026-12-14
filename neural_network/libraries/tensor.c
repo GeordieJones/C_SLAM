@@ -465,18 +465,52 @@ void Tensor_matmul(Tensor* a, Tensor* b, Tensor* dest){
         int b_offset = m * b_mat_stride;        
         int dest_offset = m * dest_mat_stride;
 
-        for(int i = 0; i < M; i++){
-            for(int j = 0; j < P; j++){
-                float sum = 0.0f;
+        int a_rs = a->strides[a->ndim - 2], a_cs = a->strides[a->ndim - 1];
+        int b_rs = b->strides[b->ndim - 2], b_cs = b->strides[b->ndim - 1];
+        int d_rs = dest->strides[dest->ndim - 2], d_cs = dest->strides[dest->ndim - 1];
+
+        if (b_cs == 1 && d_cs == 1) {
+            // B and dest rows are contiguous: i-k-j order streams through memory
+            // and lets the compiler vectorise the inner loop (the conv forward and
+            // input-gradient GEMMs hit this path).
+            // Rows are independent, so split them across cores when built with -fopenmp.
+            #pragma omp parallel for schedule(dynamic) if((long)M * N * P > 100000)
+            for(int i = 0; i < M; i++){
+                float* d_row = &dest->data[dest_offset + i * d_rs];
+                for(int j = 0; j < P; j++) d_row[j] = 0.0f;
                 for(int k = 0; k < N; k++){
-                    int a_idx = a_offset + (i * a->strides[a->ndim - 2]) + (k * a->strides[a->ndim -1]);
-
-                    int b_idx = b_offset + (k * b->strides[b->ndim - 2]) + (j * b->strides[b->ndim -1]);
-
-                    sum += a->data[a_idx] * b->data[b_idx];
+                    float a_val = a->data[a_offset + i * a_rs + k * a_cs];
+                    if (a_val == 0.0f) continue;
+                    const float* b_row = &b->data[b_offset + k * b_rs];
+                    for(int j = 0; j < P; j++){
+                        d_row[j] += a_val * b_row[j];
+                    }
                 }
-                int dest_idx = dest_offset + (i* dest->strides[dest->ndim -2]) + (j * dest->strides[dest->ndim - 1]);
-                dest->data[dest_idx] = sum;
+            }
+        } else if (a_cs == 1 && b_rs == 1) {
+            // Both operands contiguous along k (e.g. B is a lazily transposed
+            // matrix): plain dot products are the cache-friendly order.
+            #pragma omp parallel for schedule(dynamic) if((long)M * N * P > 100000)
+            for(int i = 0; i < M; i++){
+                const float* a_row = &a->data[a_offset + i * a_rs];
+                for(int j = 0; j < P; j++){
+                    const float* b_col = &b->data[b_offset + j * b_cs];
+                    float sum = 0.0f;
+                    for(int k = 0; k < N; k++){
+                        sum += a_row[k] * b_col[k];
+                    }
+                    dest->data[dest_offset + i * d_rs + j * d_cs] = sum;
+                }
+            }
+        } else {
+            for(int i = 0; i < M; i++){
+                for(int j = 0; j < P; j++){
+                    float sum = 0.0f;
+                    for(int k = 0; k < N; k++){
+                        sum += a->data[a_offset + i * a_rs + k * a_cs] * b->data[b_offset + k * b_rs + j * b_cs];
+                    }
+                    dest->data[dest_offset + i * d_rs + j * d_cs] = sum;
+                }
             }
         }
 

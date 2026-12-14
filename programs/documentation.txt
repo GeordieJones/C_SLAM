@@ -117,3 +117,33 @@ Diagnostic_dump_tracking - Pipeline completion hook. Captures active spatial met
                           identities, tracking states, dynamic velocities, 
                           movability tracking points, and 3D bounding box coordinates 
                           straight into a tabular CSV structure.
+
+
+
+-------------------------DEPTH MODEL TRAINING--------------------------
+
+Model:  RGB 120x160 -> inverse depth (1/metres) 120x160, U-Net style
+        (distance_detection_train.c). Encoder pools to 15x20 for whole-scene
+        context; LAYER_ADD skip connections bring 120x160 / 60x80 / 30x40
+        encoder features back into the decoder so object edges stay sharp.
+        For LAYER_ADD, hidden_dims[i] = index of the layer being added.
+
+Loss:   LOSS_MIDAS (network.c): per-image scale/shift-invariant MSE +
+        multi-scale gradient matching (MiDaS) + a metric MSE anchor so the
+        output stays in metric inverse depth for project_depth_to_3d.
+
+Data:   Python_files/Dataset_managment/build_shards.py builds shards that mix
+        NYU Depth V2 + DIODE + a different slice of Virtual KITTI 2 each.
+        Wide vKITTI frames are cropped to 4:3 (not squashed).
+        A fixed held-out test set: filtered_data/depth_test_set.bin.
+
+Train (from programs/libraries):
+        ./train_sharded.sh                       5 shards x 4 epochs (~3 h)
+        NUM_SHARDS=8 EPOCHS=3 ./train_sharded.sh
+        START_SHARD=3 ./train_sharded.sh         resume an interrupted run
+        Each shard is built, trained on (resuming from the last model) and
+        deleted, so only one shard is ever on disk (~1.4 GB).
+
+Check:  ./eval_depth                    AbsRel / delta<1.25 per dataset
+        ./img_run test.jpeg             depth heatmap (red = near, blue = far, 0.5-6 m)
+        neural_network/tests/test_gradcheck.c   numerical gradient checks

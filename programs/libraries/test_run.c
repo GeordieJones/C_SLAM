@@ -12,46 +12,9 @@
 #include "pipelines.h"
 
 // -------------------------------------------------------------------------
-// 1. Preprocessing: Extracted from your pipelines.c
-// -------------------------------------------------------------------------
-static Tensor* convert_raw_rgb_to_grayscale_tensor(unsigned char* raw_rgb, int src_width, int src_height) {
-    // Force the tensor to be exactly the 120x160 size your NN expects[cite: 5]
-    int target_height = 120;
-    int target_width = 160;
-    int shape[4] = {1, 1, target_height, target_width};
-
-    Tensor* t = Tensor_make(4, shape);
-    if (!t) return NULL;
-
-    // Loop through the tiny 120x160 target space[cite: 5]
-    for (int y = 0; y < target_height; y++) {
-        for (int x = 0; x < target_width; x++) {
-
-            // Map target pixels backward to find closest source pixel coordinates[cite: 5]
-            int src_x = (x * src_width) / target_width;
-            int src_y = (y * src_height) / target_height;
-
-            // Index into the native resolution input data stream[cite: 5]
-            int raw_idx = (src_y * src_width + src_x) * 3;
-
-            // Destination offset into flat tensor data array (now safely inside 0 to 19199)[cite: 5]
-            int out_idx = y * target_width + x;
-
-            float r = (float)raw_rgb[raw_idx + 0];
-            float g = (float)raw_rgb[raw_idx + 1];
-            float b = (float)raw_rgb[raw_idx + 2];
-
-            // Apply formula normalized to [0.0, 1.0][cite: 5]
-            t->data[out_idx] = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
-        }
-    }
-    return t;
-}
-
-// -------------------------------------------------------------------------
 // 2. Heatmap Generation: Map tensor float values to an RGB gradient
 // -------------------------------------------------------------------------
-void export_tensor_to_heatmap_ppm(const char* filepath, Tensor* output_tensor) {
+__attribute__((unused)) static void export_tensor_to_heatmap_ppm(const char* filepath, Tensor* output_tensor) {
     if (!output_tensor || output_tensor->total_elements == 0) return;
 
     int width = output_tensor->shape[3];  // Assuming [Batch, Channel, Height, Width]
@@ -146,7 +109,7 @@ int main(int argc, char* argv[]) {
     printf("[PIPELINE] Allocating Network workspace and calling Trainer_load_model...\n");
     Network* model = Network_make();
     Trainer_load_model(model, &params, NULL);
-    if (!model) {
+    if (!model || model->num_layers == 0) {
         fprintf(stderr, "ERROR: Neural network model failed to load.\n");
         return EXIT_FAILURE;
     }
@@ -163,7 +126,8 @@ int main(int argc, char* argv[]) {
 
     // 4. Convert to Grayscale Tensor (forces 120x160)
     printf("[PIPELINE] Converting raw RGB to 120x160 Grayscale tensor...\n");
-    Tensor* input_frame = convert_raw_rgb_to_grayscale_tensor(raw_rgb, img_w, img_h);
+    // Same preprocessing as training and img_run (box-filtered, RGB for the current model).
+    Tensor* input_frame = Pipeline_rgb_to_input_tensor(raw_rgb, img_w, img_h, 160, 120, Pipeline_model_input_channels(model));
     stbi_image_free(raw_rgb); // Free raw bytes
 
     if (!input_frame) {
@@ -173,7 +137,7 @@ int main(int argc, char* argv[]) {
     }
 
     // 5. Run Model Forward Inference
-    int verbose = 1;
+    int verbose = 0;
     printf("[PIPELINE] Running Network forward inference pass...\n");
     Tensor* output_map = Network_forward(model, input_frame, verbose);
 
@@ -182,7 +146,11 @@ int main(int argc, char* argv[]) {
     } else {
         // 6. Generate and Save Heatmap
         printf("[PIPELINE] Generating pixel heatmap...\n");
-        export_tensor_to_heatmap_ppm("output_heatmap.ppm", output_map);
+        // Fixed metric scale (red = 0.5 m, blue = 6 m). export_tensor_to_heatmap_ppm
+        // stretches each image to its own min/max, which turns tiny differences
+        // into strong colour blobs; it is kept above for reference.
+        Pipeline_export_depth_heatmap("output_heatmap.ppm", output_map, 0.5f, 6.0f);
+        printf("[HEATMAP] Saved output_heatmap.ppm (%dx%d, red = near, blue = far)\n", output_map->shape[3], output_map->shape[2]);
     }
 
     // 7. Clean up

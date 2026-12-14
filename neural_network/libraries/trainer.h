@@ -4,6 +4,11 @@
 #include "network.h"
 #include "dataset.h"
 
+typedef enum {
+    OPTIMIZER_SGD = 0,   // default, plain gradient descent
+    OPTIMIZER_ADAM
+} OptimizerType;
+
 typedef struct{
     float learning_rate;
     int batch_size;
@@ -22,6 +27,10 @@ typedef struct{
     int stride;
     int padding;
     int pool_size;
+
+    OptimizerType optimizer;  // OPTIMIZER_SGD (default) or OPTIMIZER_ADAM
+    int max_samples;          // 0 = use every sample in the dataset file
+    int augment_flip;         // 1 = randomly mirror training images (and their depth) left/right
 
 }Hyperparameters;
 

@@ -85,8 +85,11 @@ void col2img(const Tensor* input,int batch_idx, int channels, int height, int wi
     
     int col_idx = 0;
 
-    Tensor_zero(output);
-    
+    // Do NOT zero `output` here: it holds the whole batch, and this function only
+    // fills sample `batch_idx`. Zeroing it on every call wiped the gradients of all
+    // earlier samples, so layers before the last conv only learned from the last
+    // image of each batch. The caller (ConvolutionLayer_backward) zeroes it once.
+
 
     for(int y = 0; y < output_height; y++){
         for(int x = 0; x < output_width; x++){
@@ -280,6 +283,11 @@ void Layer_free(Layer* self){
         Tensor_free(self->pooling_indices);
     }
 
+    if(self->adam_m_w) Tensor_free(self->adam_m_w);
+    if(self->adam_v_w) Tensor_free(self->adam_v_w);
+    if(self->adam_m_b) Tensor_free(self->adam_m_b);
+    if(self->adam_v_b) Tensor_free(self->adam_v_b);
+
     free(self);
 }
 
@@ -385,6 +393,36 @@ void Layer_update(Layer* layer, float learning_rate){
     for(int i = 0; i < layer->biases->total_elements; i++){
         layer->biases->data[i] -= learning_rate * layer->d_biases->data[i];
     }
+}
+
+
+static void adam_step(Tensor* param, const Tensor* grad, Tensor* m, Tensor* v, float lr, float bc1, float bc2){
+    const float beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f;
+    for(int i = 0; i < param->total_elements; i++){
+        float g = grad->data[i];
+        m->data[i] = beta1 * m->data[i] + (1.0f - beta1) * g;
+        v->data[i] = beta2 * v->data[i] + (1.0f - beta2) * g * g;
+        float m_hat = m->data[i] / bc1;
+        float v_hat = v->data[i] / bc2;
+        param->data[i] -= lr * m_hat / (sqrtf(v_hat) + eps);
+    }
+}
+
+void Layer_update_adam(Layer* layer, float learning_rate, int step){
+    if(!layer || !layer->weights || !layer->d_weights) return;
+
+    if(!layer->adam_m_w){
+        layer->adam_m_w = Tensor_make(layer->weights->ndim, layer->weights->shape);
+        layer->adam_v_w = Tensor_make(layer->weights->ndim, layer->weights->shape);
+        layer->adam_m_b = Tensor_make(layer->biases->ndim, layer->biases->shape);
+        layer->adam_v_b = Tensor_make(layer->biases->ndim, layer->biases->shape);
+    }
+    if(step < 1) step = 1;
+    float bc1 = 1.0f - powf(0.9f, (float)step);
+    float bc2 = 1.0f - powf(0.999f, (float)step);
+
+    adam_step(layer->weights, layer->d_weights, layer->adam_m_w, layer->adam_v_w, learning_rate, bc1, bc2);
+    adam_step(layer->biases, layer->d_biases, layer->adam_m_b, layer->adam_v_b, learning_rate, bc1, bc2);
 }
 
 
@@ -645,7 +683,13 @@ void PoolingLayer_forward(Layer* layer, const Tensor* input, Tensor* output) {
     int out_width  = ((in_width - layer->pool_size) / layer->stride) + 1;
 
 
-    if (layer->pooling_indices == NULL || layer->pooling_indices->shape[0] != batch_size) {
+    // Reallocate when ANY dimension changes. Checking only the batch size let a
+    // different image size (e.g. 640x640 vs the 120x160 the layer was built for)
+    // write past the end of pooling_indices.
+    if (layer->pooling_indices == NULL || layer->pooling_indices->shape[0] != batch_size ||
+        layer->pooling_indices->shape[1] != channels ||
+        layer->pooling_indices->shape[2] != out_height ||
+        layer->pooling_indices->shape[3] != out_width) {
         if (layer->pooling_indices) Tensor_free(layer->pooling_indices);
         int pool_cache_shape[4] = {batch_size, channels, out_height, out_width};
         layer->pooling_indices = Tensor_make(4, pool_cache_shape);
